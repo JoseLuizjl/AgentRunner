@@ -74,12 +74,12 @@ fn serve(app: &mut App, once: bool) -> CliResult {
     let _ = std::fs::remove_file(stop_path(&app.paths));
     let program = std::env::current_exe()?;
     let started_at = Utc::now();
-    let mut workers: HashMap<String, u32> = HashMap::new();
+    let mut workers: HashMap<String, std::process::Child> = HashMap::new();
     let mut last_reindex = Instant::now() - Duration::from_secs(3600);
     let reindex_every = Duration::from_secs(600);
     log_line(&format!("daemon started (pid {})", std::process::id()));
     loop {
-        workers.retain(|_, pid| process_is_alive(*pid));
+        workers.retain(|_, child| matches!(child.try_wait(), Ok(None)));
         write_state(
             &app.paths,
             &DaemonState {
@@ -112,13 +112,14 @@ fn serve(app: &mut App, once: bool) -> CliResult {
                 &["run".into(), "execute".into(), run.id.clone()],
                 &log,
             ) {
-                Ok(pid) => {
+                Ok(child) => {
                     log_line(&format!(
-                        "resuming run {} ({}) in worker {pid}",
+                        "resuming run {} ({}) in worker {}",
                         short(&run.id),
-                        run.status
+                        run.status,
+                        child.id()
                     ));
-                    workers.insert(run.id.clone(), pid);
+                    workers.insert(run.id.clone(), child);
                 }
                 Err(error) => log_line(&format!(
                     "could not start worker for run {}: {error}",
@@ -176,7 +177,7 @@ pub fn ensure_running(app: &App) -> CliResult<Option<u32>> {
     }
     let program = std::env::current_exe()?;
     let log = app.paths.logs_dir().join("daemon.log");
-    let pid = spawn_detached(&program, &["daemon".into(), "run".into()], &log)?;
+    let pid = spawn_detached(&program, &["daemon".into(), "run".into()], &log)?.id();
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         if running_daemon(&app.paths).is_some() {
