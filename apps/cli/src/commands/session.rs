@@ -1,0 +1,165 @@
+use serde_json::json;
+
+use crate::app::App;
+use crate::cli::SessionCommand;
+use crate::commands::run::short;
+use crate::error::{CliError, CliResult};
+use crate::output::{relative_time, table};
+
+fn total_input(usage: &agent_runner_core::Usage) -> Option<u64> {
+    let parts = [
+        usage.input_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+    ];
+    parts
+        .iter()
+        .any(Option::is_some)
+        .then(|| parts.iter().flatten().sum())
+}
+
+fn tokens(value: Option<u64>) -> String {
+    value.map(|v| v.to_string()).unwrap_or_else(|| "-".into())
+}
+
+pub fn run(app: &mut App, command: SessionCommand) -> CliResult {
+    match command {
+        SessionCommand::List { all, limit } => {
+            let project_id = if all { None } else { Some(app.project()?.id) };
+            let sessions = app.store()?.list_sessions(project_id, limit)?;
+            app.out.emit(&sessions, |style| {
+                if sessions.is_empty() {
+                    return "No sessions recorded.".to_string();
+                }
+                let rows: Vec<Vec<String>> = sessions
+                    .iter()
+                    .map(|session| {
+                        let duration = session
+                            .ended_at
+                            .map(|end| format!("{}s", (end - session.started_at).num_seconds()))
+                            .unwrap_or_else(|| "running".into());
+                        vec![
+                            short(&session.id).to_string(),
+                            session.provider.clone(),
+                            style.status(session.status.as_str()),
+                            session.objective.clone().unwrap_or_default(),
+                            duration,
+                            format!(
+                                "{}/{}",
+                                tokens(total_input(&session.usage)),
+                                tokens(session.usage.output_tokens)
+                            ),
+                            relative_time(session.started_at),
+                        ]
+                    })
+                    .collect();
+                table(
+                    &[
+                        "session",
+                        "provider",
+                        "status",
+                        "objective",
+                        "duration",
+                        "input/output tokens",
+                        "started",
+                    ],
+                    &rows,
+                    style,
+                )
+            });
+            Ok(())
+        }
+        SessionCommand::Show { id } => {
+            let session = app.store()?.session(&id)?;
+            let events: Vec<_> = app
+                .store()?
+                .recent_events(Some(session.project_id), session.run_id.as_deref(), 300)?
+                .into_iter()
+                .filter(|event| event.session_id.as_deref() == Some(session.id.as_str()))
+                .collect();
+            app.out
+                .emit(&json!({ "session": session, "events": events }), |style| {
+                    let usage = &session.usage;
+                    let mut lines = vec![
+                        format!(
+                            "{} {} {}",
+                            style.bold("session"),
+                            session.id,
+                            style.status(session.status.as_str())
+                        ),
+                        format!(
+                            "provider   {}{}",
+                            session.provider,
+                            session
+                                .model
+                                .as_ref()
+                                .map(|m| format!(" ({m})"))
+                                .unwrap_or_default()
+                        ),
+                        format!(
+                            "objective  {}",
+                            session.objective.clone().unwrap_or_default()
+                        ),
+                        format!(
+                            "started    {}",
+                            session.started_at.format("%Y-%m-%d %H:%M:%S UTC")
+                        ),
+                        format!(
+                            "tokens     in {} · out {} · cache read {} · cache write {} ({})",
+                            tokens(usage.input_tokens),
+                            tokens(usage.output_tokens),
+                            tokens(usage.cache_read_tokens),
+                            tokens(usage.cache_write_tokens),
+                            usage.source
+                        ),
+                    ];
+                    if let Some(cost) = usage.cost_usd {
+                        lines.push(format!(
+                            "cost       ${cost:.4} {}",
+                            style.dim("(provider-reported list-price estimate, not a bill)")
+                        ));
+                    }
+                    if let Some(native) = &session.native_session_id {
+                        lines.push(format!("native id  {native}"));
+                    }
+                    if let Some(reason) = &session.exit_reason {
+                        lines.push(format!("exit       {reason}"));
+                    }
+                    if let Some(summary) = &session.summary {
+                        lines.push(format!("\n{summary}"));
+                    }
+                    if !session.files_changed.is_empty() {
+                        lines.push(format!("\n{}", style.bold("Files changed")));
+                        lines.extend(session.files_changed.iter().map(|f| format!("  {f}")));
+                    }
+                    if !events.is_empty() {
+                        lines.push(format!("\n{}", style.bold("Activity")));
+                        for event in &events {
+                            lines.push(format!(
+                                "  {} {:<18} {}",
+                                style.dim(&event.created_at.format("%H:%M:%S").to_string()),
+                                event.kind,
+                                event.message
+                            ));
+                        }
+                    }
+                    lines.join("\n")
+                });
+            Ok(())
+        }
+        SessionCommand::Log { id, tail } => {
+            let session = app.store()?.session(&id)?;
+            let path = session
+                .log_path
+                .ok_or_else(|| CliError::not_found("this session has no recorded log"))?;
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| CliError::not_found(format!("cannot read {path}: {error}")))?;
+            let lines: Vec<&str> = text.lines().collect();
+            let start = tail.map(|n| lines.len().saturating_sub(n)).unwrap_or(0);
+            for line in &lines[start..] {
+                println!("{line}");
+            }
+            Ok(())
+        }
+    }
+}

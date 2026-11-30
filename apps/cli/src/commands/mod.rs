@@ -6,9 +6,13 @@ mod init;
 mod milestone;
 mod project;
 mod prompt;
+mod provider;
+pub mod run;
+mod session;
 mod task;
 mod workspace;
 
+use agent_runner_engine::workflows::Mode;
 use clap::CommandFactory;
 
 use crate::app::App;
@@ -32,6 +36,28 @@ pub fn dispatch(app: &mut App, command: Command) -> CliResult {
         Command::Milestone { command } => milestone::run(app, command),
         Command::Prompt { command } => prompt::run(app, command),
         Command::Export { dir } => export::run(app, dir),
+        Command::Start(args) => run::start(app, args),
+        Command::Status { all, compact } => run::status(app, all, compact),
+        Command::Stop { run: reference } => run::stop(app, reference),
+        Command::Pause { run: reference } => run::pause(app, reference),
+        Command::Resume {
+            run: reference,
+            detach,
+        } => run::resume(app, reference, detach),
+        Command::Run { command } => run::run_command(app, command),
+        Command::Provider { command } => provider::run(app, command),
+        Command::Session { command } => session::run(app, command),
+        Command::Build(args) => run::mode(app, Mode::Build, args, None),
+        Command::Fix(args) => run::mode(app, Mode::Fix, args, None),
+        Command::Design { args, mode } => run::mode(app, Mode::Design, args, Some(mode)),
+        Command::Improve(args) => run::mode(app, Mode::Improve, args, None),
+        Command::Polish(args) => run::mode(app, Mode::Polish, args, None),
+        Command::Refactor(args) => run::mode(app, Mode::Refactor, args, None),
+        Command::Optimize(args) => run::mode(app, Mode::Optimize, args, None),
+        Command::Test(args) => run::mode(app, Mode::Test, args, None),
+        Command::Review(args) => run::mode(app, Mode::Review, args, None),
+        Command::Audit(args) => run::mode(app, Mode::Audit, args, None),
+        Command::Research(args) => run::mode(app, Mode::Research, args, None),
         Command::Completions { shell } => {
             let mut command = Cli::command();
             clap_complete::generate(shell, &mut command, "agent-runner", &mut std::io::stdout());

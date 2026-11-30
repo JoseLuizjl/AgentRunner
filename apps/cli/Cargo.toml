@@ -17,6 +17,7 @@ agent-runner-config.workspace = true
 agent-runner-core.workspace = true
 agent-runner-engine.workspace = true
 agent-runner-process.workspace = true
+agent-runner-providers.workspace = true
 agent-runner-store.workspace = true
 chrono.workspace = true
 clap.workspace = true

@@ -382,6 +382,66 @@ fn exit_code(status: ExitStatus) -> Option<i32> {
     status.code()
 }
 
+pub fn spawn_detached(
+    program: &Path,
+    args: &[String],
+    log_file: &Path,
+) -> Result<u32, ProcessError> {
+    let display = program.display().to_string();
+    if let Some(parent) = log_file.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| ProcessError::Io {
+            program: display.clone(),
+            source,
+        })?;
+    }
+    let open_log = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file)
+            .map_err(|source| ProcessError::Io {
+                program: display.clone(),
+                source,
+            })
+    };
+    let build = |extra_flags: u32| -> Result<Command, ProcessError> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(open_log()?))
+            .stderr(Stdio::from(open_log()?));
+        detach(&mut command, extra_flags);
+        Ok(command)
+    };
+    let spawned = build(BREAKAWAY_FROM_JOB)?.spawn().or_else(|_| {
+        build(0)?.spawn().map_err(|source| ProcessError::Spawn {
+            program: display.clone(),
+            source,
+        })
+    })?;
+    Ok(spawned.id())
+}
+
+#[cfg(windows)]
+const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+#[cfg(not(windows))]
+const BREAKAWAY_FROM_JOB: u32 = 0;
+
+#[cfg(windows)]
+fn detach(command: &mut Command, extra_flags: u32) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | extra_flags);
+}
+
+#[cfg(unix)]
+fn detach(command: &mut Command, _extra_flags: u32) {
+    use std::os::unix::process::CommandExt;
+    command.process_group(0);
+}
+
 pub fn line_sink(callback: impl FnMut(StreamKind, &str) + Send + 'static) -> LineSink {
     Arc::new(Mutex::new(callback))
 }
