@@ -105,7 +105,7 @@ pub struct ApplyReport {
     pub requirements_created: usize,
 }
 
-pub fn load_sources(path: &Path) -> EngineResult<Vec<(String, String)>> {
+pub fn load_sources(path: &Path, project_root: &Path) -> EngineResult<Vec<(String, String)>> {
     let is_text = |path: &Path| {
         path.extension()
             .and_then(|ext| ext.to_str())
@@ -148,30 +148,18 @@ pub fn load_sources(path: &Path) -> EngineResult<Vec<(String, String)>> {
             path.display()
         )));
     }
-    let base = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent().map(Path::to_path_buf).unwrap_or_default()
-    };
+    let root = agent_runner_config::normalize_path(project_root)
+        .unwrap_or_else(|_| project_root.to_path_buf());
     let mut sources = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(&file).map_err(|error| {
             EngineError::Invalid(format!("{} is not readable text: {error}", file.display()))
         })?;
-        let relative = file
-            .strip_prefix(&base)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| file.to_string_lossy().to_string());
-        let label = if path.is_dir() {
-            format!(
-                "{}/{relative}",
-                path.file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default()
-            )
-        } else {
-            relative
-        };
+        let canonical = agent_runner_config::normalize_path(&file).unwrap_or_else(|_| file.clone());
+        let label = canonical
+            .strip_prefix(&root)
+            .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|_| canonical.to_string_lossy().replace('\\', "/"));
         sources.push((label, text));
     }
     Ok(sources)
@@ -492,6 +480,11 @@ pub fn parse_agent_plan(message: &str, source_label: &str) -> EngineResult<Parse
         )));
     }
     let milestone_ids: HashSet<String> = plan.milestones.iter().map(|m| m.id.clone()).collect();
+    let plan_milestones: HashMap<String, String> = plan
+        .milestones
+        .iter()
+        .map(|m| (m.id.clone(), m.title.clone()))
+        .collect();
     let task_ids: HashSet<String> = plan.tasks.iter().map(|t| t.id.clone()).collect();
     if task_ids.len() != plan.tasks.len() {
         return Err(EngineError::Invalid("the plan reuses task ids".into()));
@@ -536,7 +529,15 @@ pub fn parse_agent_plan(message: &str, source_label: &str) -> EngineResult<Parse
             })
             .unwrap_or_else(|| source_label.to_string());
         spec.tasks.push(SpecTask {
-            identity: normalized_hash(&format!("{source_label}\nagent\n{}", task.title)),
+            identity: normalized_hash(&format!(
+                "{source_label}\nagent\n{}\n{}",
+                milestone
+                    .as_ref()
+                    .and_then(|id| plan_milestones.get(id))
+                    .cloned()
+                    .unwrap_or_default(),
+                task.title
+            )),
             local_id: task.id,
             title: task.title.trim().chars().take(300).collect(),
             description: task.description,
@@ -637,6 +638,14 @@ pub fn build_plan(
             names.join(" -> ")
         )));
     }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for task in spec.tasks.iter_mut() {
+        let occurrence = seen.entry(task.identity.clone()).or_insert(0);
+        *occurrence += 1;
+        if *occurrence > 1 {
+            task.identity = normalized_hash(&format!("{}#{}", task.identity, occurrence));
+        }
+    }
     let mut tasks = Vec::new();
     for task in spec.tasks {
         let existing = store
@@ -732,6 +741,7 @@ pub fn apply(store: &mut Store, project: &Project, plan: &ImportPlan) -> EngineR
         milestone_ids.insert(milestone.local_id.clone(), id);
     }
     let mut task_ids: HashMap<String, i64> = HashMap::new();
+    let mut created_ids: HashSet<i64> = HashSet::new();
     for planned in &plan.tasks {
         let task = &planned.task;
         let id = match store.task_by_source_hash(project.id, &task.identity)? {
@@ -755,6 +765,7 @@ pub fn apply(store: &mut Store, project: &Project, plan: &ImportPlan) -> EngineR
                 };
                 let created = store.create_task(project.id, &new_task)?;
                 report.tasks_created.push(created.key.clone());
+                created_ids.insert(created.id);
                 created.id
             }
         };
@@ -766,6 +777,9 @@ pub fn apply(store: &mut Store, project: &Project, plan: &ImportPlan) -> EngineR
         let Some(&task_id) = task_ids.get(&planned.task.local_id) else {
             continue;
         };
+        if !created_ids.contains(&task_id) {
+            continue;
+        }
         for dependency in &planned.task.depends_on {
             let dependency_id = match task_ids.get(dependency) {
                 Some(id) => *id,
@@ -930,5 +944,62 @@ mod tests {
         let report = apply(&mut store, &project, &plan).expect("apply");
         assert_eq!(report.dependencies_created, 1);
         assert!(parse_agent_plan("no block here", "x").is_err());
+    }
+
+    #[test]
+    fn duplicate_titles_stay_distinct_and_removed_dependencies_stay_removed() {
+        let mut store = Store::open_in_memory().expect("store");
+        let project = store
+            .insert_project(&NewProject {
+                name: "Dup".into(),
+                root_path: "/dup".into(),
+                ..NewProject::default()
+            })
+            .expect("project");
+        let text = "## Phase 1: A
+
+- [ ] Add tests
+- [ ] Ship (depends on: Add tests)
+
+## Phase 2: B
+
+- [ ] Add tests
+- [ ] Add tests
+";
+        let plan =
+            build_plan(&store, &project, vec![], parse_markdown("SPEC.md", text)).expect("plan");
+        let report = apply(&mut store, &project, &plan).expect("apply");
+        assert_eq!(report.tasks_created.len(), 4);
+        let ship = store.task_by_key(project.id, "DUP-2").expect("ship");
+        let dependency = store.task_by_key(project.id, "DUP-1").expect("dep");
+        assert!(
+            store
+                .remove_dependency(ship.id, dependency.id)
+                .expect("remove")
+        );
+        let again =
+            build_plan(&store, &project, vec![], parse_markdown("SPEC.md", text)).expect("plan");
+        let report = apply(&mut store, &project, &again).expect("apply");
+        assert_eq!(report.tasks_created.len(), 0);
+        assert_eq!(report.dependencies_created, 0);
+        assert!(store.dependencies(project.id).expect("deps").is_empty());
+
+        let agent = "```agent-runner-plan
+{\"milestones\":[{\"id\":\"m1\",\"title\":\"One\"},{\"id\":\"m2\",\"title\":\"Two\"}],\"tasks\":[{\"id\":\"a\",\"title\":\"Write docs\",\"milestone\":\"m1\"},{\"id\":\"b\",\"title\":\"Write docs\",\"milestone\":\"m2\"}]}
+```";
+        let plan = build_plan(
+            &store,
+            &project,
+            vec![],
+            parse_agent_plan(agent, "PROMPT.md").expect("parse"),
+        )
+        .expect("plan");
+        assert_eq!(
+            apply(&mut store, &project, &plan)
+                .expect("apply")
+                .tasks_created
+                .len(),
+            2
+        );
     }
 }

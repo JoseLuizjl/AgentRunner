@@ -204,6 +204,24 @@ fn agent_plan(
     Ok(spec::parse_agent_plan(&message, &label)?)
 }
 
+fn store_prompts(app: &mut App, project_id: i64, prompts: &[(String, String)]) -> CliResult {
+    for (name, body) in prompts {
+        let stem = std::path::Path::new(name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| name.clone());
+        app.store()?.import_prompt(
+            Some(project_id),
+            &stem,
+            "specification",
+            body,
+            Some(name),
+            Some("imported by plan"),
+        )?;
+    }
+    Ok(())
+}
+
 pub fn run(
     app: &mut App,
     import: Option<PathBuf>,
@@ -224,29 +242,18 @@ pub fn run(
                 .with_hint("pass --import <file-or-directory> or --prompt <file>"));
         }
     };
-    let sources = spec::load_sources(&path)?;
+    let sources = spec::load_sources(&path, std::path::Path::new(&project.root_path))?;
     if sources.is_empty() {
         return Err(CliError::not_found(format!(
             "no Markdown or text files found in {}",
             path.display()
         )));
     }
-    if prompt.is_some() {
-        for (name, body) in &sources {
-            let stem = std::path::Path::new(name)
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| name.clone());
-            app.store()?.import_prompt(
-                Some(project.id),
-                &stem,
-                "specification",
-                body,
-                Some(name),
-                Some("imported by plan"),
-            )?;
-        }
-    }
+    let prompts: Vec<(String, String)> = if prompt.is_some() {
+        sources.clone()
+    } else {
+        Vec::new()
+    };
     let parsed = match agent {
         Some(provider) => agent_plan(app, &provider, &sources)?,
         None => spec::merge(
@@ -266,6 +273,7 @@ pub fn run(
         return Ok(());
     }
     let report = spec::apply(app.store()?, &project, &plan)?;
+    store_prompts(app, project.id, &prompts)?;
     app.out.emit(&json!({ "applied": true, "plan": plan, "report": report }), |style| {
         format!(
             "{}\n\n{} {} task(s), {} milestone(s), {} dependency link(s), {} feature(s), {} proposed requirement(s)",
