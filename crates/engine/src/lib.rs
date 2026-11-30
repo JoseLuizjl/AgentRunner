@@ -1,4 +1,8 @@
+pub mod bootstrap;
+pub mod export;
+pub mod organizer;
 pub mod registry;
+pub mod verification;
 
 use agent_runner_store::StoreError;
 use thiserror::Error;
