@@ -207,6 +207,13 @@ fn spawn_worker(app: &App, run_id: &str) -> CliResult<std::path::PathBuf> {
 }
 
 fn finish_report(app: &mut App, run: &Run) -> CliResult {
+    if run.status == RunStatus::Waiting {
+        match crate::commands::daemon::ensure_running(app) {
+            Ok(Some(pid)) => app.out.progress(&format!("Started the daemon (pid {pid}) to resume this run when the provider is available again.")),
+            Ok(None) => {}
+            Err(error) => app.out.progress(&format!("The run is waiting, but the daemon could not be started: {}", error.message)),
+        }
+    }
     let tasks = app
         .store()?
         .list_tasks(run.project_id, &TaskFilter::default())?;
@@ -300,6 +307,26 @@ pub fn start(app: &mut App, args: StartArgs) -> CliResult {
         workflow: "default".into(),
         allow_provider_fallback: args.fallback || app.config.runs.allow_provider_fallback,
     };
+    if args.queue {
+        let queued = run::create_run(app.store()?, &project, &request)?;
+        let daemon = crate::commands::daemon::running_daemon(&app.paths);
+        app.out.emit(
+            &json!({ "run": queued, "daemon_running": daemon.is_some() }),
+            |style| {
+                let hint = if daemon.is_some() {
+                    "the daemon will start it shortly"
+                } else {
+                    "start the daemon with `agent-runner daemon start` to execute it"
+                };
+                format!(
+                    "{} run {}; {hint}",
+                    style.green("Queued"),
+                    short(&queued.id)
+                )
+            },
+        );
+        return Ok(());
+    }
     launch(app, &project, request, &args.execution, None)
 }
 
