@@ -4,7 +4,10 @@ mod data;
 mod doctor;
 mod export;
 mod feature;
+mod hook;
 mod init;
+mod integration;
+mod mcp;
 mod memory;
 mod milestone;
 mod plan;
@@ -20,7 +23,7 @@ use agent_runner_engine::workflows::Mode;
 use clap::CommandFactory;
 
 use crate::app::App;
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, McpCommand};
 use crate::error::CliResult;
 
 pub fn dispatch(app: &mut App, command: Command) -> CliResult {
@@ -58,6 +61,12 @@ pub fn dispatch(app: &mut App, command: Command) -> CliResult {
             agent,
             apply,
         } => plan::run(app, import, prompt, agent, apply),
+        Command::Bootstrap { agent, apply } => plan::bootstrap(app, agent, apply),
+        Command::Mcp {
+            command: McpCommand::Serve,
+        } => mcp::serve(app),
+        Command::Integration { command } => integration::run(app, command),
+        Command::Hook { provider } => hook::run(app, &provider),
         Command::Memory { command } => memory::run(app, command),
         Command::Context { command } => context::run(app, command),
         Command::Build(args) => run::mode(app, Mode::Build, args, None),

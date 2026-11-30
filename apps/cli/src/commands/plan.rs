@@ -128,6 +128,17 @@ fn agent_plan(
             "the specification is larger than {MAX_PROMPT_CHARS} characters; import it in parts or use deterministic import without --agent"
         )));
     }
+    let prompt = spec::planning_prompt(&project, &label, &text);
+    planning_session(app, provider, &prompt, &label)
+}
+
+fn planning_session(
+    app: &mut App,
+    provider: &str,
+    prompt: &str,
+    label: &str,
+) -> CliResult<ParsedSpec> {
+    let project = app.project()?;
     let agent = agent_runner_providers::resolve(provider, &app.config)
         .map_err(|error| CliError::unavailable(error.to_string()))?;
     let log_path = app
@@ -153,12 +164,12 @@ fn agent_plan(
         native_session_id: None,
     })?;
     app.out.progress(&format!(
-        "Asking {} to decompose {label} (read-only)…",
+        "Asking {} to plan from {label} (read-only)…",
         agent.display_name()
     ));
     let request = ExecutionRequest {
         cwd: PathBuf::from(&project.root_path),
-        prompt: spec::planning_prompt(&project, &label, &text),
+        prompt: prompt.to_string(),
         model: None,
         resume_session: None,
         timeout: Duration::from_secs(30 * 60),
@@ -201,7 +212,7 @@ fn agent_plan(
         )));
     }
     let message = outcome.final_message.unwrap_or_default();
-    Ok(spec::parse_agent_plan(&message, &label)?)
+    Ok(spec::parse_agent_plan(&message, label)?)
 }
 
 fn store_prompts(app: &mut App, project_id: i64, prompts: &[(String, String)]) -> CliResult {
@@ -264,6 +275,17 @@ pub fn run(
         ),
     };
     let labels = sources.into_iter().map(|(name, _)| name).collect();
+    finish(app, labels, parsed, apply, &prompts)
+}
+
+fn finish(
+    app: &mut App,
+    labels: Vec<String>,
+    parsed: ParsedSpec,
+    apply: bool,
+    prompts: &[(String, String)],
+) -> CliResult {
+    let project = app.project()?;
     let plan = spec::build_plan(app.store()?, &project, labels, parsed)?;
     if !apply {
         app.out
@@ -273,7 +295,7 @@ pub fn run(
         return Ok(());
     }
     let report = spec::apply(app.store()?, &project, &plan)?;
-    store_prompts(app, project.id, &prompts)?;
+    store_prompts(app, project.id, prompts)?;
     app.out.emit(&json!({ "applied": true, "plan": plan, "report": report }), |style| {
         format!(
             "{}\n\n{} {} task(s), {} milestone(s), {} dependency link(s), {} feature(s), {} proposed requirement(s)",
@@ -287,4 +309,21 @@ pub fn run(
         )
     });
     Ok(())
+}
+
+pub fn bootstrap(app: &mut App, agent: Option<String>, apply: bool) -> CliResult {
+    let project = app.project()?;
+    let prompt = spec::bootstrap_prompt(app.store()?, &project)?;
+    let Some(provider) = agent else {
+        if app.out.format == crate::output::Format::Json {
+            app.out
+                .emit(&json!({ "prompt": prompt }), |_| String::new());
+        } else {
+            println!("{prompt}");
+            app.out.progress("Paste this into any coding agent, or run `agent-runner bootstrap --agent <provider>` to let Agent Runner run it read-only and preview the resulting backlog.");
+        }
+        return Ok(());
+    };
+    let parsed = planning_session(app, &provider, &prompt, "PROJECT_BOOTSTRAP")?;
+    finish(app, vec!["PROJECT_BOOTSTRAP".into()], parsed, apply, &[])
 }

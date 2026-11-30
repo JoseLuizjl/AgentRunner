@@ -16,6 +16,7 @@ path = "src/main.rs"
 agent-runner-config.workspace = true
 agent-runner-core.workspace = true
 agent-runner-engine.workspace = true
+agent-runner-git.workspace = true
 agent-runner-process.workspace = true
 agent-runner-providers.workspace = true
 agent-runner-store.workspace = true

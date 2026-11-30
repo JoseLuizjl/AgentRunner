@@ -9,6 +9,7 @@ dependencies = [
  "agent-runner-config",
  "agent-runner-core",
  "agent-runner-engine",
+ "agent-runner-git",
  "agent-runner-process",
  "agent-runner-providers",
  "agent-runner-store",
