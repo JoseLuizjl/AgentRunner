@@ -24,9 +24,11 @@ impl Check {
 
 fn tool_version(program: &str, args: &[&str]) -> Option<String> {
     let path = find_executable(program)?;
-    let output = run_process(&ProcessSpec::new(path)
-        .args(args.iter().copied())
-        .timeout(Duration::from_secs(15)))
+    let output = run_process(
+        &ProcessSpec::new(path)
+            .args(args.iter().copied())
+            .timeout(Duration::from_secs(15)),
+    )
     .ok()?;
     let text = first_line(&output.combined());
     Some(if text.is_empty() {
@@ -70,7 +72,12 @@ fn run_checks(app: &mut App) -> Vec<Check> {
         "configuration",
         "ok",
         if config_file.exists() {
-            config_file.display().to_string()
+            let provider = app.config.default_provider.as_deref().unwrap_or("not set");
+            format!(
+                "{} (default provider: {provider}; {} provider overrides)",
+                config_file.display(),
+                app.config.providers.len()
+            )
         } else {
             format!("using defaults ({} not present)", config_file.display())
         },
@@ -87,9 +94,11 @@ fn run_checks(app: &mut App) -> Vec<Check> {
         Some(version) => {
             let authenticated = find_executable("gh")
                 .and_then(|gh| {
-                    run_process(&ProcessSpec::new(gh)
-                        .args(["auth", "status"])
-                        .timeout(Duration::from_secs(15)))
+                    run_process(
+                        &ProcessSpec::new(gh)
+                            .args(["auth", "status"])
+                            .timeout(Duration::from_secs(15)),
+                    )
                     .ok()
                 })
                 .map(|output| output.success())

@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "agent-runner-config",
  "agent-runner-core",
+ "agent-runner-engine",
  "agent-runner-process",
  "agent-runner-store",
  "assert_cmd",
@@ -44,6 +45,34 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "agent-runner-discovery"
+version = "0.1.0"
+dependencies = [
+ "agent-runner-config",
+ "agent-runner-core",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "agent-runner-engine"
+version = "0.1.0"
+dependencies = [
+ "agent-runner-config",
+ "agent-runner-core",
+ "agent-runner-discovery",
+ "agent-runner-process",
+ "agent-runner-store",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror",
 ]
 

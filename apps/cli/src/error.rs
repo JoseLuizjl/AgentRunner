@@ -121,3 +121,22 @@ impl From<agent_runner_process::ProcessError> for CliError {
 }
 
 pub type CliResult<T = ()> = Result<T, CliError>;
+
+impl From<agent_runner_engine::EngineError> for CliError {
+    fn from(error: agent_runner_engine::EngineError) -> Self {
+        use agent_runner_engine::EngineError;
+        match error {
+            EngineError::Store(error) => error.into(),
+            EngineError::Config(error) => error.into(),
+            EngineError::Domain(error) => error.into(),
+            EngineError::Process(error) => error.into(),
+            EngineError::Io(error) => error.into(),
+            EngineError::NotFound(message) => CliError::not_found(message),
+            EngineError::Invalid(message) => CliError::invalid(message),
+            EngineError::PermissionRequired(message) => {
+                CliError::new(ErrorKind::PermissionRequired, message)
+            }
+            EngineError::Unavailable(message) => CliError::unavailable(message),
+        }
+    }
+}

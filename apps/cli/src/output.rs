@@ -30,10 +30,6 @@ impl Output {
         }
     }
 
-    pub fn is_json(&self) -> bool {
-        self.format == Format::Json
-    }
-
     pub fn emit<T: Serialize>(&self, value: &T, human: impl FnOnce(&Style) -> String) {
         match self.format {
             Format::Json => match serde_json::to_string_pretty(value) {
