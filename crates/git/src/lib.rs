@@ -272,18 +272,21 @@ impl Git {
             .map(|url| url.trim().to_string())
     }
 
-    pub fn commit_all(&self, message: &str, paths: &[String]) -> GitResult<Option<String>> {
+    pub fn commit_paths(&self, message: &str, paths: &[String]) -> GitResult<Option<String>> {
         if paths.is_empty() {
             return Ok(None);
         }
-        let mut add = vec!["add", "--"];
+        let mut add = vec!["add", "-A", "--"];
         add.extend(paths.iter().map(String::as_str));
         self.raw(&add)?;
-        let staged = self.raw(&["diff", "--cached", "--name-only"])?;
-        if staged.trim().is_empty() {
+        let mut staged = vec!["diff", "--cached", "--name-only", "--"];
+        staged.extend(paths.iter().map(String::as_str));
+        if self.raw(&staged)?.trim().is_empty() {
             return Ok(None);
         }
-        self.raw(&["commit", "-q", "-m", message])?;
+        let mut commit = vec!["commit", "-q", "-m", message, "--only", "--"];
+        commit.extend(paths.iter().map(String::as_str));
+        self.raw(&commit)?;
         Ok(self.head())
     }
 }
@@ -394,7 +397,9 @@ mod tests {
         let git = Git::open(path).expect("open");
         assert!(git.head().is_none());
         assert_eq!(git.log(5, None).expect("log").len(), 0);
-        let head = git.commit_all("first", &["a.txt".into()]).expect("commit");
+        let head = git
+            .commit_paths("first", &["a.txt".into()])
+            .expect("commit");
         assert!(head.is_some());
         std::fs::write(path.join("a.txt"), "two").expect("write");
         std::fs::write(path.join("b.txt"), "new").expect("write");
@@ -402,6 +407,20 @@ mod tests {
         assert_eq!(changed, vec!["a.txt".to_string(), "b.txt".to_string()]);
         assert_eq!(git.log(5, None).expect("log")[0].subject, "first");
         assert_eq!(git.branches().expect("branches")[0].name, "main");
+        std::fs::write(path.join("staged.txt"), "unrelated").expect("write");
+        git_cmd(&["add", "staged.txt"]);
+        let task_commit = git
+            .commit_paths("task", &["b.txt".into()])
+            .expect("commit")
+            .expect("sha");
+        let committed = git
+            .raw(&["show", "--name-only", "--format=", &task_commit])
+            .expect("show");
+        assert_eq!(committed.trim(), "b.txt");
+        let still_staged = git
+            .raw(&["diff", "--cached", "--name-only"])
+            .expect("staged");
+        assert_eq!(still_staged.trim(), "staged.txt");
     }
 
     #[test]
