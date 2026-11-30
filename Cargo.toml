@@ -18,6 +18,7 @@ agent-runner-process = { path = "crates/process" }
 agent-runner-discovery = { path = "crates/discovery" }
 agent-runner-engine = { path = "crates/engine" }
 agent-runner-git = { path = "crates/git" }
+agent-runner-providers = { path = "crates/providers" }
 
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }

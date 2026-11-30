@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"02b33df1-8159-73d3-b292-65d2d1d0aeac"}
+{"type":"turn.started"}
+{"type":"error","message":"You've hit your usage limit. Try again at 2026-12-01T09:00:00Z."}
+{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again at 2026-12-01T09:00:00Z."}}
