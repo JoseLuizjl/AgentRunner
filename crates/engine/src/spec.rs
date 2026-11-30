@@ -165,6 +165,13 @@ pub fn load_sources(path: &Path, project_root: &Path) -> EngineResult<Vec<(Strin
     Ok(sources)
 }
 
+fn fence_marker(line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let length = trimmed.chars().take_while(|c| *c == marker).count();
+    (length >= 3).then_some((marker, length))
+}
+
 fn heading(line: &str) -> Option<(usize, String)> {
     let trimmed = line.trim_start();
     let level = trimmed.chars().take_while(|c| *c == '#').count();
@@ -274,14 +281,28 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
     let mut milestone_level = usize::MAX;
     let mut last_task: Option<(usize, usize)> = None;
     let mut section_kind = "";
-    let mut in_code = false;
+    let mut sections: Vec<(usize, &str)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
     for (index, line) in text.lines().enumerate() {
         let line_no = index + 1;
-        if line.trim_start().starts_with("```") {
-            in_code = !in_code;
-            continue;
+        if let Some((marker, length)) = fence_marker(line) {
+            match fence {
+                None => {
+                    fence = Some((marker, length));
+                    continue;
+                }
+                Some((open, open_length))
+                    if open == marker
+                        && length >= open_length
+                        && line.trim().chars().all(|c| c == marker) =>
+                {
+                    fence = None;
+                    continue;
+                }
+                Some(_) => continue,
+            }
         }
-        if in_code {
+        if fence.is_some() {
             continue;
         }
         if let Some((level, title)) = heading(line) {
@@ -289,7 +310,7 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
             headings.push((level, title.clone()));
             last_task = None;
             let lower = title.to_ascii_lowercase();
-            section_kind = if lower.contains("acceptance") {
+            let own_kind = if lower.contains("acceptance") {
                 "acceptance"
             } else if lower.starts_with("requirement") || lower.contains(" requirements") {
                 "requirements"
@@ -298,6 +319,11 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
             } else {
                 ""
             };
+            sections.retain(|(section_level, _)| *section_level < level);
+            if !own_kind.is_empty() {
+                sections.push((level, own_kind));
+            }
+            section_kind = sections.last().map(|(_, kind)| *kind).unwrap_or("");
             if level <= milestone_level {
                 current_milestone = None;
                 milestone_level = usize::MAX;
@@ -1001,5 +1027,37 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn nested_sections_and_fences_are_respected() {
+        let text = "## Requirements
+
+### Security
+
+- Encrypt stored credentials
+
+## Notes
+
+- not a requirement
+
+~~~
+- [ ] tilde example
+~~~
+
+````md
+```
+- [ ] inner example
+```
+- [ ] still an example
+````
+
+- [ ] Real task
+";
+        let spec = parse_markdown("SPEC.md", text);
+        let requirements: Vec<&str> = spec.requirements.iter().map(|r| r.title.as_str()).collect();
+        assert_eq!(requirements, vec!["Encrypt stored credentials"]);
+        let tasks: Vec<&str> = spec.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(tasks, vec!["Real task"]);
     }
 }
