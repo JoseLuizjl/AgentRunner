@@ -552,3 +552,57 @@ fn untrusted_configuration_stops_before_executing() {
         .expect("tasks");
     assert!(open.iter().all(|t| t.lease_owner.is_none()));
 }
+
+#[test]
+fn retries_keep_the_original_baseline_so_task_edits_still_count() {
+    if agent_runner_process::find_executable("git").is_none() {
+        return;
+    }
+    let mut h = harness(vec![]);
+    let git = |args: &[&str]| {
+        agent_runner_process::run(
+            &agent_runner_process::ProcessSpec::new("git")
+                .args(args.iter().copied())
+                .cwd(&h.root),
+        )
+        .expect("git");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    std::fs::write(h.root.join("README.md"), "base").expect("write");
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "base"]);
+    std::fs::write(h.root.join("broken.flag"), "pre-existing").expect("flag");
+    let config = ProjectConfig {
+        verify: vec![absent_gate("broken.flag")],
+        execution: agent_runner_config::ExecutionConfig {
+            require_changes: true,
+            ..Default::default()
+        },
+        ..ProjectConfig::default()
+    };
+    let hash = config.save(&h.root).expect("config");
+    h.store
+        .set_trusted_config_hash(h.project.id, Some(&hash))
+        .expect("trust");
+    let task = add_task(&mut h, "Fix it", Priority::High, None, 3);
+    let agent = FakeAgent::new(vec![
+        Step::Complete {
+            file: "work.txt",
+            remove: None,
+        },
+        Step::Complete {
+            file: "work.txt",
+            remove: Some("broken.flag"),
+        },
+    ]);
+    let options = DriveOptions {
+        retry_base: chrono::Duration::milliseconds(100),
+        ..DriveOptions::default()
+    };
+    let (run, notices, _) = run_with(&mut h, agent, options, RunBudget::default());
+    assert_eq!(status(&h, task), TaskStatus::Completed, "{notices:?}");
+    assert_eq!(run.exit_reason, Some(ExitReason::ScopeComplete));
+}

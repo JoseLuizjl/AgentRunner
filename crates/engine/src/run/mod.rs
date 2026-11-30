@@ -681,6 +681,49 @@ impl Workspace {
         }
     }
 
+    fn for_task(
+        store: &Store,
+        project: &Project,
+        root: &Path,
+        task: &Task,
+    ) -> EngineResult<Workspace> {
+        let previous = store
+            .checkpoints(project.id, Some(task.id), 1)?
+            .into_iter()
+            .next();
+        let carried = previous.filter(|checkpoint| {
+            checkpoint
+                .data
+                .get("carry_baseline")
+                .and_then(|v| v.as_bool())
+                == Some(true)
+        });
+        let Some(checkpoint) = carried else {
+            return Ok(Workspace::snapshot(root));
+        };
+        let baseline_head = checkpoint
+            .data
+            .get("baseline_head")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let baseline_dirty = checkpoint
+            .data
+            .get("baseline_dirty")
+            .and_then(|v| v.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Workspace {
+            git: Git::try_open(root),
+            baseline_head,
+            baseline_dirty,
+        })
+    }
+
     fn changed_files(&self, reported: &[String]) -> Vec<String> {
         match &self.git {
             Some(git) => git
@@ -759,6 +802,7 @@ fn record_failed_attempt(
         session_id,
         &format!("{} {}: {note}", task.key, target),
         workspace,
+        true,
     )?;
     event(
         engine.store,
@@ -786,6 +830,7 @@ fn checkpoint(
     session_id: &str,
     summary: &str,
     workspace: &Workspace,
+    carry_baseline: bool,
 ) -> EngineResult<()> {
     let status = workspace.git.as_ref().and_then(|git| git.status().ok());
     store.add_checkpoint(&Checkpoint {
@@ -797,7 +842,12 @@ fn checkpoint(
         summary: summary.to_string(),
         git_head: workspace.git.as_ref().and_then(Git::head),
         git_dirty: status.as_ref().is_some_and(|s| s.is_dirty()),
-        data: serde_json::json!({ "task": task.key, "baseline_head": workspace.baseline_head }),
+        data: serde_json::json!({
+            "task": task.key,
+            "baseline_head": workspace.baseline_head,
+            "baseline_dirty": workspace.baseline_dirty,
+            "carry_baseline": carry_baseline,
+        }),
         created_at: Utc::now(),
     })?;
     Ok(())
@@ -887,7 +937,7 @@ fn run_task(
     if let Some(supervisor) = supervisor {
         supervisor.track_lease(task.id, ttl);
     }
-    let workspace = Workspace::snapshot(root);
+    let workspace = Workspace::for_task(engine.store, project, root, task)?;
     let task = engine.store.task(task.id)?;
     let attempt = task.attempts + 1;
     let packet =
@@ -1037,6 +1087,7 @@ fn run_task(
                     &session.id,
                     &format!("{} paused: {}", task.key, failure.message),
                     &workspace,
+                    true,
                 )?;
                 Ok(Iteration::Transient(failure))
             }
@@ -1109,6 +1160,7 @@ fn run_task(
                 &session.id,
                 &format!("{} blocked: {reason}", task.key),
                 &workspace,
+                false,
             )?;
             (engine.notify)(&Notice::TaskBlocked {
                 key: task.key.clone(),
@@ -1295,7 +1347,7 @@ fn run_task(
             task.title.to_lowercase(),
             task.key
         );
-        match git.commit_all(&message, &changed) {
+        match git.commit_paths(&message, &changed) {
             Ok(Some(sha)) => event(
                 engine.store,
                 project,
@@ -1327,6 +1379,7 @@ fn run_task(
         &session.id,
         &format!("{} completed ({}): {summary}", task.key, source),
         &workspace,
+        false,
     )?;
     event(
         engine.store,
