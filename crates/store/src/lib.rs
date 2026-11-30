@@ -47,6 +47,13 @@ pub enum StoreError {
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
 pub struct Store {
     conn: Connection,
     path: Option<PathBuf>,
@@ -60,6 +67,20 @@ impl Store {
                 source,
             })?;
         }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match Store::open_once(path) {
+                Err(StoreError::Sqlite(error))
+                    if is_busy(&error) && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn open_once(path: &Path) -> StoreResult<Store> {
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -110,8 +131,11 @@ impl Store {
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(sql)?;
-            tx.pragma_update(None, "user_version", version)?;
+            let applied: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if applied < *version {
+                tx.execute_batch(sql)?;
+                tx.pragma_update(None, "user_version", version)?;
+            }
             tx.commit()?;
         }
         Ok(())
@@ -176,6 +200,27 @@ mod tests {
         }
         let store = Store::open(&path).expect("reopen");
         assert_eq!(store.integrity_check().expect("check"), "ok");
+    }
+
+    #[test]
+    fn concurrent_first_opens_migrate_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("race.db");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    Store::open(&path).map(|store| store.schema_version().unwrap_or(-1))
+                })
+            })
+            .collect();
+        for handle in handles {
+            let version = handle.join().expect("thread").expect("open");
+            assert_eq!(version, 1);
+        }
     }
 
     #[test]
