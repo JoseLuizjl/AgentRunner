@@ -1,6 +1,7 @@
 pub mod bootstrap;
 pub mod context;
 pub mod export;
+pub mod github;
 pub mod knowledge;
 pub mod organizer;
 pub mod registry;

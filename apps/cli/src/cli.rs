@@ -174,6 +174,16 @@ pub enum Command {
         about = "Handle a coding agent lifecycle hook (reads JSON on stdin)"
     )]
     Hook { provider: String },
+    #[command(about = "Read-only GitHub data through the authenticated gh CLI")]
+    Github {
+        #[command(subcommand)]
+        command: GithubCommand,
+    },
+    #[command(about = "Local git repositories of the project")]
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
     #[command(about = "Record and search the project's native memory")]
     Memory {
         #[command(subcommand)]
@@ -760,4 +770,57 @@ pub enum IntegrationCommand {
     List,
     #[command(about = "Check integrations in detail")]
     Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GithubCommand {
+    #[command(about = "Show the linked repository, gh authentication and cache age")]
+    Status,
+    #[command(
+        about = "Fetch repository metadata, issues, pull requests, runs, releases and milestones"
+    )]
+    Sync,
+    #[command(about = "Repository metadata")]
+    Repo {
+        #[arg(long)]
+        refresh: bool,
+    },
+    #[command(about = "Issues (cached for 15 minutes)")]
+    Issues {
+        #[arg(long)]
+        refresh: bool,
+    },
+    #[command(about = "Pull requests")]
+    Prs {
+        #[arg(long)]
+        refresh: bool,
+    },
+    #[command(about = "GitHub Actions workflow runs")]
+    Runs {
+        #[arg(long)]
+        refresh: bool,
+    },
+    #[command(about = "Releases")]
+    Releases {
+        #[arg(long)]
+        refresh: bool,
+    },
+    #[command(about = "Milestones")]
+    Milestones {
+        #[arg(long)]
+        refresh: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RepoCommand {
+    #[command(about = "Branch, ahead/behind, changes and conflicts for each repository")]
+    Status,
+    #[command(about = "Recent commits")]
+    Log {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    #[command(about = "Branches, worktrees and tags")]
+    Branches,
 }
