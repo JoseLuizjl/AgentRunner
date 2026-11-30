@@ -1,0 +1,24 @@
+[package]
+name = "agent-runner-providers"
+description = "Coding agent provider adapters for Agent Runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+agent-runner-config.workspace = true
+agent-runner-core.workspace = true
+agent-runner-process.workspace = true
+chrono.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

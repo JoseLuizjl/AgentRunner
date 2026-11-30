@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","cwd":"/work/app","session_id":"99999999-2222-3333-4444-555555555555","model":"claude-opus-5-5"}
+{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1796067000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":1.0,"resetsAt":1796067000,"status":"rejected"}}},"session_id":"99999999-2222-3333-4444-555555555555"}
+{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"Claude usage limit reached","session_id":"99999999-2222-3333-4444-555555555555","num_turns":0,"usage":{"input_tokens":0,"output_tokens":0}}

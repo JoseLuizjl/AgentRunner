@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a22ce0-8159-73d3-b292-65d2d1d0aeac"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"Looking at the parser"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"cargo test","aggregated_output":"ok","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"file_change","changes":[{"path":"src/lib.rs","kind":"update"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Done.\n```agent-runner-result\n{\"status\":\"completed\",\"summary\":\"Implemented parsing\"}\n```"}}
+{"type":"turn.completed","usage":{"input_tokens":32059,"cached_input_tokens":15488,"cache_write_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}
