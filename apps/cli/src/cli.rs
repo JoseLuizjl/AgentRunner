@@ -128,6 +128,28 @@ pub enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
+    #[command(
+        about = "Import specifications, prompts and checklists into tasks (preview unless --apply)"
+    )]
+    Plan {
+        #[arg(
+            long,
+            help = "Markdown/text file or directory (GUIDE, roadmap, checklists)"
+        )]
+        import: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Prompt or specification file; also stored as a versioned prompt"
+        )]
+        prompt: Option<PathBuf>,
+        #[arg(
+            long,
+            help = "Let this provider decompose unstructured text (read-only session)"
+        )]
+        agent: Option<String>,
+        #[arg(long, help = "Create the previewed items")]
+        apply: bool,
+    },
     #[command(about = "Record and search the project's native memory")]
     Memory {
         #[command(subcommand)]

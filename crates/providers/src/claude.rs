@@ -61,10 +61,14 @@ impl Adapter for ClaudeCode {
             "stream-json".into(),
             "--verbose".into(),
             "--permission-mode".into(),
-            config
-                .permission_mode
-                .clone()
-                .unwrap_or_else(|| "acceptEdits".into()),
+            if request.read_only {
+                "plan".to_string()
+            } else {
+                config
+                    .permission_mode
+                    .clone()
+                    .unwrap_or_else(|| "acceptEdits".into())
+            },
         ]);
         if let Some(model) = request.model.as_ref().or(config.model.as_ref()) {
             args.push("--model".into());
@@ -471,6 +475,7 @@ mod tests {
             timeout: Duration::from_secs(60),
             prompt_file: None,
             allowed_commands: Vec::new(),
+            read_only: false,
         };
         let invocation = ClaudeCode.invocation(&request, &ProviderConfig::default());
         assert_eq!(invocation.stdin.as_deref(), Some("do it"));
