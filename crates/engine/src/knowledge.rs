@@ -191,13 +191,9 @@ pub fn expand(store: &Store, project: &Project, reference: &str) -> EngineResult
             let id: i64 = value
                 .parse()
                 .map_err(|_| EngineError::Invalid(format!("invalid checkpoint id '{value}'")))?;
-            let checkpoint = store
-                .checkpoints(project.id, None, 500)?
-                .into_iter()
-                .find(|checkpoint| checkpoint.id == id)
-                .ok_or_else(|| {
-                    EngineError::NotFound(format!("checkpoint #{id} not found in {}", project.slug))
-                })?;
+            let checkpoint = store.checkpoint(project.id, id)?.ok_or_else(|| {
+                EngineError::NotFound(format!("checkpoint #{id} not found in {}", project.slug))
+            })?;
             (format!("Checkpoint #{id}"), checkpoint.summary)
         }
         other => {
