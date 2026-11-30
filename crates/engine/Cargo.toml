@@ -11,6 +11,7 @@ repository.workspace = true
 agent-runner-config.workspace = true
 agent-runner-core.workspace = true
 agent-runner-discovery.workspace = true
+agent-runner-git.workspace = true
 agent-runner-process.workspace = true
 agent-runner-store.workspace = true
 chrono.workspace = true
