@@ -67,11 +67,22 @@ dependencies = [
  "agent-runner-config",
  "agent-runner-core",
  "agent-runner-discovery",
+ "agent-runner-git",
  "agent-runner-process",
  "agent-runner-store",
  "chrono",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "agent-runner-git"
+version = "0.1.0"
+dependencies = [
+ "agent-runner-process",
+ "serde",
  "tempfile",
  "thiserror",
 ]
