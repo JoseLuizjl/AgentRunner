@@ -184,6 +184,13 @@ pub enum Command {
         #[command(subcommand)]
         command: RepoCommand,
     },
+    #[command(about = "Serve the optional local dashboard on 127.0.0.1")]
+    Dashboard {
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long, help = "Print the address without opening a browser")]
+        no_open: bool,
+    },
     #[command(about = "Record and search the project's native memory")]
     Memory {
         #[command(subcommand)]

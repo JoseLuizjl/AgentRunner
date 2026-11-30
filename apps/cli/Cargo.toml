@@ -19,6 +19,7 @@ agent-runner-engine.workspace = true
 agent-runner-git.workspace = true
 agent-runner-process.workspace = true
 agent-runner-providers.workspace = true
+agent-runner-server.workspace = true
 agent-runner-store.workspace = true
 chrono.workspace = true
 clap.workspace = true
@@ -26,6 +27,7 @@ clap_complete.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
