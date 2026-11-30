@@ -51,7 +51,7 @@ pub fn running_daemon(paths: &AppPaths) -> Option<DaemonState> {
 fn write_state(paths: &AppPaths, state: &DaemonState) -> CliResult {
     std::fs::create_dir_all(paths.run_dir())?;
     let path = state_path(paths);
-    let temporary = path.with_extension("tmp");
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(
         &temporary,
         serde_json::to_string_pretty(state).unwrap_or_default(),
@@ -64,13 +64,53 @@ fn log_line(message: &str) {
     eprintln!("{} {message}", Utc::now().format("%Y-%m-%dT%H:%M:%SZ"));
 }
 
-fn serve(app: &mut App, once: bool) -> CliResult {
-    if let Some(existing) = running_daemon(&app.paths) {
-        return Err(CliError::invalid(format!(
-            "the daemon is already running (pid {})",
-            existing.pid
-        )));
+struct DaemonLock {
+    path: PathBuf,
+}
+
+impl DaemonLock {
+    fn acquire(paths: &AppPaths) -> CliResult<DaemonLock> {
+        std::fs::create_dir_all(paths.run_dir())?;
+        let path = paths.daemon_lock();
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    write!(file, "{}", std::process::id())?;
+                    return Ok(DaemonLock { path });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let owner = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| text.trim().parse::<u32>().ok());
+                    if let Some(pid) = owner.filter(|pid| process_is_alive(*pid)) {
+                        return Err(CliError::invalid(format!(
+                            "the daemon is already running (pid {pid})"
+                        )));
+                    }
+                    std::fs::remove_file(&path)?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(CliError::invalid(
+            "another daemon is starting at the same time",
+        ))
     }
+}
+
+impl Drop for DaemonLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn serve(app: &mut App, once: bool) -> CliResult {
+    let _lock = DaemonLock::acquire(&app.paths)?;
     let _ = std::fs::remove_file(stop_path(&app.paths));
     let program = std::env::current_exe()?;
     let started_at = Utc::now();
@@ -438,6 +478,20 @@ pub fn run_command(app: &mut App, command: DaemonCommand) -> CliResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_process_holds_the_daemon_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::rooted(dir.path());
+        let first = DaemonLock::acquire(&paths).expect("first lock");
+        assert!(DaemonLock::acquire(&paths).is_err());
+        drop(first);
+        assert!(!paths.daemon_lock().exists());
+        std::fs::write(paths.daemon_lock(), "4294967000").expect("stale lock");
+        let recovered = DaemonLock::acquire(&paths).expect("stale lock is replaced");
+        drop(recovered);
+        assert!(!paths.daemon_lock().exists());
+    }
 
     #[test]
     fn systemd_unit_runs_the_daemon() {
