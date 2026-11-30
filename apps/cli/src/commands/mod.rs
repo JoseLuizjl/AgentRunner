@@ -4,6 +4,7 @@ mod data;
 mod doctor;
 mod export;
 mod feature;
+mod github;
 mod hook;
 mod init;
 mod integration;
@@ -14,6 +15,7 @@ mod plan;
 mod project;
 mod prompt;
 mod provider;
+mod repo;
 pub mod run;
 mod session;
 mod task;
@@ -67,6 +69,8 @@ pub fn dispatch(app: &mut App, command: Command) -> CliResult {
         } => mcp::serve(app),
         Command::Integration { command } => integration::run(app, command),
         Command::Hook { provider } => hook::run(app, &provider),
+        Command::Github { command } => github::run(app, command),
+        Command::Repo { command } => repo::run(app, command),
         Command::Memory { command } => memory::run(app, command),
         Command::Context { command } => context::run(app, command),
         Command::Build(args) => run::mode(app, Mode::Build, args, None),
