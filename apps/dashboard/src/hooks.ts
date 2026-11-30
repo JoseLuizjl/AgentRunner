@@ -1,0 +1,118 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+
+import { ApiError, api } from "./api";
+
+export type Route =
+  | { view: "projects" }
+  | { view: "activity" }
+  | { view: "sessions" }
+  | { view: "session"; id: string }
+  | { view: "settings" }
+  | { view: "project"; slug: string; tab: "overview" | "tasks" | "roadmap" | "repository" | "knowledge" | "sessions"; item?: string };
+
+const tabs = ["overview", "tasks", "roadmap", "repository", "knowledge", "sessions"] as const;
+
+export function parseRoute(hash: string): Route {
+  const parts = hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const [first, second, third, ...rest] = parts;
+  if (first === "p" && second) {
+    const tab = tabs.find((t) => t === third) ?? "overview";
+    const item = rest.length ? rest.join("/") : undefined;
+    return { view: "project", slug: second, tab, item };
+  }
+  if (first === "session" && second) return { view: "session", id: second };
+  if (first === "activity") return { view: "activity" };
+  if (first === "sessions") return { view: "sessions" };
+  if (first === "settings") return { view: "settings" };
+  return { view: "projects" };
+}
+
+export function href(route: Route): string {
+  switch (route.view) {
+    case "project":
+      return `#/p/${encodeURIComponent(route.slug)}/${route.tab}${route.item ? `/${route.item.split("/").map(encodeURIComponent).join("/")}` : ""}`;
+    case "session":
+      return `#/session/${encodeURIComponent(route.id)}`;
+    default:
+      return `#/${route.view}`;
+  }
+}
+
+function subscribeHash(callback: () => void) {
+  window.addEventListener("hashchange", callback);
+  return () => window.removeEventListener("hashchange", callback);
+}
+
+export function useRoute(): Route {
+  const hash = useSyncExternalStore(subscribeHash, () => window.location.hash);
+  return parseRoute(hash);
+}
+
+type Listener = () => void;
+const listeners = new Set<Listener>();
+let source: EventSource | null = null;
+
+function ensureEvents() {
+  if (source || typeof EventSource === "undefined") return;
+  source = new EventSource("/api/v1/events");
+  source.addEventListener("change", () => listeners.forEach((listener) => listener()));
+  source.onerror = () => {
+    source?.close();
+    source = null;
+    window.setTimeout(ensureEvents, 5000);
+  };
+}
+
+export function useLiveUpdates(callback: () => void) {
+  useEffect(() => {
+    ensureEvents();
+    let timer: number | undefined;
+    const debounced = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(callback, 400);
+    };
+    listeners.add(debounced);
+    return () => {
+      listeners.delete(debounced);
+      window.clearTimeout(timer);
+    };
+  }, [callback]);
+}
+
+export interface Loadable<T> {
+  data: T | null;
+  error: ApiError | null;
+  loading: boolean;
+  reload: () => void;
+}
+
+export function useApi<T>(path: string | null): Loadable<T> {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [loading, setLoading] = useState<boolean>(path !== null);
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((v) => v + 1), []);
+  useLiveUpdates(reload);
+  useEffect(() => {
+    if (path === null) return;
+    let cancelled = false;
+    setLoading(true);
+    api<T>(path)
+      .then((result) => {
+        if (!cancelled) {
+          setData(result);
+          setError(null);
+        }
+      })
+      .catch((failure: unknown) => {
+        if (!cancelled) setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [path, version]);
+  return { data, error, loading, reload };
+}

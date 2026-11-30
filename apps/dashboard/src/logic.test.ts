@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+
+import type { TaskRow } from "./api";
+import { compactNumber, projectsSentence, relative } from "./format";
+import { href, parseRoute } from "./hooks";
+import { parseBlocks, safeHref } from "./markdown";
+import { phaseName } from "./views/Overview";
+import { groupOf, matches } from "./views/Tasks";
+
+const task = (overrides: Partial<TaskRow>): TaskRow => ({
+  key: "AR-1",
+  title: "Wire the parser",
+  status: "pending",
+  readiness: "ready",
+  priority: "medium",
+  kind: "task",
+  labels: ["backend"],
+  attempts: 0,
+  max_attempts: 3,
+  blocked_reason: null,
+  completion_source: null,
+  depends_on: [],
+  blocks: 0,
+  milestone_id: null,
+  updated_at: "2026-11-30T10:00:00Z",
+  completed_at: null,
+  ...overrides,
+});
+
+describe("routing", () => {
+  it("round-trips project routes including nested document paths", () => {
+    const route = { view: "project" as const, slug: "demo", tab: "knowledge" as const, item: "docs/guide one.md" };
+    expect(parseRoute(href(route))).toEqual(route);
+    expect(parseRoute("#/p/demo/unknown")).toEqual({ view: "project", slug: "demo", tab: "overview", item: undefined });
+    expect(parseRoute("")).toEqual({ view: "projects" });
+  });
+});
+
+describe("markdown", () => {
+  it("parses structure without interpreting HTML", () => {
+    const blocks = parseBlocks("# Title\n\nSome <script>alert(1)</script> text\n\n- one\n- two\n\n```\ncode\n```");
+    expect(blocks.map((b) => b.type)).toEqual(["heading", "paragraph", "list", "code"]);
+    expect(blocks[1]).toEqual({ type: "paragraph", text: "Some <script>alert(1)</script> text" });
+  });
+
+  it("only allows http and https links", () => {
+    expect(safeHref("https://example.com/a")).toBe("https://example.com/a");
+    expect(safeHref("javascript:alert(1)")).toBeNull();
+    expect(safeHref("data:text/html,hi")).toBeNull();
+    expect(safeHref("relative/path")).toBeNull();
+  });
+});
+
+describe("tasks", () => {
+  it("groups tasks the way the list shows them", () => {
+    expect(groupOf(task({ status: "blocked" }))).toBe("blocked");
+    expect(groupOf(task({ readiness: "blocked_by_dependency" }))).toBe("blocked");
+    expect(groupOf(task({ status: "retrying" }))).toBe("progress");
+    expect(groupOf(task({ status: "completed" }))).toBe("done");
+    expect(groupOf(task({}))).toBe("todo");
+  });
+
+  it("filters by free text and field prefixes", () => {
+    const row = task({});
+    expect(matches(row, "parser")).toBe(true);
+    expect(matches(row, "label:back")).toBe(true);
+    expect(matches(row, "status:blocked")).toBe(false);
+    expect(matches(row, "priority:me parser")).toBe(true);
+  });
+});
+
+describe("formatting", () => {
+  it("strips redundant phase prefixes and section references", () => {
+    expect(phaseName("Phase 3 — Organizer (§9, §10)")).toBe("Organizer");
+    expect(phaseName("Phase 2: Payments")).toBe("Payments");
+    expect(phaseName("Release 1.0")).toBe("Release 1.0");
+  });
+
+  it("summarizes project states in plain language", () => {
+    expect(projectsSentence(["needs_you", "needs_you", "waiting"])).toBe("Two need you, one is waiting.");
+    expect(projectsSentence(["quiet"])).toBe("1 project, all quiet.");
+    expect(projectsSentence([])).toBe("No projects registered yet.");
+  });
+
+  it("formats numbers and relative times", () => {
+    expect(compactNumber(9_800_000)).toBe("9.8M");
+    expect(compactNumber(1_500)).toBe("1.5k");
+    const now = new Date("2026-11-30T12:00:00Z");
+    expect(relative("2026-11-30T11:50:00Z", now)).toBe("10 min ago");
+    expect(relative("2026-11-30T11:59:30Z", now)).toBe("just now");
+  });
+});
