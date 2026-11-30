@@ -128,6 +128,16 @@ pub enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
+    #[command(about = "Record and search the project's native memory")]
+    Memory {
+        #[command(subcommand)]
+        command: MemoryCommand,
+    },
+    #[command(about = "Progressive context retrieval for agents and humans")]
+    Context {
+        #[command(subcommand)]
+        command: ContextCommand,
+    },
     #[command(about = "Manage the background daemon that resumes waiting runs")]
     Daemon {
         #[command(subcommand)]
@@ -592,4 +602,86 @@ pub enum DaemonCommand {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemoryCommand {
+    #[command(about = "Record a memory (decision, procedure, failure, research note...)")]
+    Add {
+        title: String,
+        #[arg(long, short = 'b')]
+        body: String,
+        #[arg(
+            long,
+            short = 'k',
+            default_value = "semantic",
+            help = "working, episodic, semantic, procedural, architectural, failure, research or project"
+        )]
+        kind: String,
+        #[arg(long = "tag", help = "Repeatable")]
+        tags: Vec<String>,
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long, help = "Where this knowledge comes from (file, URL, discussion)")]
+        source: Option<String>,
+    },
+    #[command(about = "Full-text search over this project's memories")]
+    Search {
+        query: String,
+        #[arg(long, short = 'k', help = "Restrict to a kind; repeatable")]
+        kind: Vec<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
+    #[command(about = "List recent memories")]
+    List {
+        #[arg(long, short = 'k')]
+        kind: Vec<String>,
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
+    },
+    #[command(about = "Show a memory with its provenance")]
+    Show { id: i64 },
+    #[command(about = "Delete a memory permanently")]
+    Forget { id: i64 },
+    #[command(about = "Mark a memory as stale (or current again with --clear)")]
+    Stale {
+        id: i64,
+        #[arg(long)]
+        clear: bool,
+    },
+    #[command(about = "Mark old working and episodic memories as stale")]
+    Prune {
+        #[arg(long, default_value_t = 90)]
+        older_than_days: u32,
+        #[arg(long, short = 'k')]
+        kind: Vec<String>,
+    },
+    #[command(about = "Export this project's memories as JSON")]
+    Export {
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ContextCommand {
+    #[command(about = "Show the context packet an agent would receive for a task")]
+    Show {
+        task: Option<String>,
+        #[arg(long, default_value_t = 6000)]
+        budget: usize,
+    },
+    #[command(about = "Search memories, documents and tasks; returns references to expand")]
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 8)]
+        limit: usize,
+    },
+    #[command(
+        about = "Expand a reference such as memory:12, doc:README.md, task:AR-3 or checkpoint:4"
+    )]
+    Get { reference: String },
+    #[command(about = "Summarize the project's current state for a new session")]
+    Handoff,
 }
