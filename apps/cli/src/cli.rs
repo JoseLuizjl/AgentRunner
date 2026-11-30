@@ -150,6 +150,30 @@ pub enum Command {
         #[arg(long, help = "Create the previewed items")]
         apply: bool,
     },
+    #[command(
+        about = "Audit the project with an agent and propose a backlog (prints the prompt without --agent)"
+    )]
+    Bootstrap {
+        #[arg(long, help = "Provider to run the read-only bootstrap session")]
+        agent: Option<String>,
+        #[arg(long, help = "Create the proposed backlog after previewing")]
+        apply: bool,
+    },
+    #[command(about = "Model Context Protocol server for coding agents")]
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
+    },
+    #[command(about = "Connect Agent Runner to Claude Code or Codex")]
+    Integration {
+        #[command(subcommand)]
+        command: IntegrationCommand,
+    },
+    #[command(
+        hide = true,
+        about = "Handle a coding agent lifecycle hook (reads JSON on stdin)"
+    )]
+    Hook { provider: String },
     #[command(about = "Record and search the project's native memory")]
     Memory {
         #[command(subcommand)]
@@ -706,4 +730,34 @@ pub enum ContextCommand {
     Get { reference: String },
     #[command(about = "Summarize the project's current state for a new session")]
     Handoff,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum McpCommand {
+    #[command(about = "Serve the MCP tools over stdio (used by coding agents)")]
+    Serve,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum IntegrationCommand {
+    #[command(about = "Register Agent Runner with a coding agent (preview without --yes)")]
+    Install {
+        provider: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, help = "Do not add Claude Code session hooks")]
+        no_hooks: bool,
+    },
+    #[command(about = "Remove what install added (preview without --yes)")]
+    Uninstall {
+        provider: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, hide = true)]
+        no_hooks: bool,
+    },
+    #[command(about = "Show which integrations are installed")]
+    List,
+    #[command(about = "Check integrations in detail")]
+    Doctor,
 }

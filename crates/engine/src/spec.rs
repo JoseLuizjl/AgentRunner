@@ -474,6 +474,69 @@ struct AgentTask {
 
 pub const AGENT_PLAN_FENCE: &str = "agent-runner-plan";
 
+pub const BOOTSTRAP_TEMPLATE: &str = include_str!("../prompts/project_bootstrap.md");
+
+pub fn bootstrap_prompt(store: &Store, project: &Project) -> EngineResult<String> {
+    use std::fmt::Write as _;
+    let mut inventory = String::new();
+    let _ = writeln!(
+        inventory,
+        "- Name: {} ({})",
+        project.name, project.root_path
+    );
+    if let Some(description) = &project.description {
+        let _ = writeln!(inventory, "- Detected description: {description}");
+    }
+    if !project.stack.is_empty() {
+        let _ = writeln!(inventory, "- Detected stack: {}", project.stack.join(", "));
+    }
+    let components = store.list_components(project.id)?;
+    if !components.is_empty() {
+        let paths: Vec<String> = components
+            .iter()
+            .map(|c| {
+                if c.path.is_empty() {
+                    ".".into()
+                } else {
+                    c.path.clone()
+                }
+            })
+            .collect();
+        let _ = writeln!(inventory, "- Components: {}", paths.join(", "));
+    }
+    let documents = store.list_documents(project.id, None)?;
+    if !documents.is_empty() {
+        let listed: Vec<String> = documents
+            .iter()
+            .take(60)
+            .map(|d| format!("{} ({})", d.path, d.kind))
+            .collect();
+        let _ = writeln!(inventory, "- Documentation: {}", listed.join(", "));
+    }
+    let (config, _) =
+        agent_runner_config::ProjectConfig::load(Path::new(&project.root_path)).unwrap_or_default();
+    if !config.verify.is_empty() {
+        let commands: Vec<String> = config.verify.iter().map(|v| v.run.clone()).collect();
+        let _ = writeln!(
+            inventory,
+            "- Verification commands: {}",
+            commands.join("; ")
+        );
+    }
+    let tasks = store.list_tasks(project.id, &TaskFilter::default())?;
+    if !tasks.is_empty() {
+        let _ = writeln!(inventory, "- Existing tasks (do not duplicate):");
+        for task in tasks.iter().take(80) {
+            let _ = writeln!(
+                inventory,
+                "  - {} {} [{}]",
+                task.key, task.title, task.status
+            );
+        }
+    }
+    Ok(BOOTSTRAP_TEMPLATE.replace("{inventory}", inventory.trim_end()))
+}
+
 pub fn planning_prompt(project: &Project, source_label: &str, text: &str) -> String {
     format!(
         "You are helping plan work for the project \"{}\". Read the specification below and the repository as needed, but do not modify any files.\n\n\
