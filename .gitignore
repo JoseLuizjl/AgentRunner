@@ -48,3 +48,6 @@ desktop.ini
 # Temporary
 tmp/
 *.tmp
+
+# Dashboard smoke screenshots
+apps/dashboard/smoke-output/
