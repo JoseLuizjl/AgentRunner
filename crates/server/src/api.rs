@@ -1,0 +1,654 @@
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::path::Path;
+use std::time::Duration;
+
+use agent_runner_core::{
+    ComponentKind, DocumentKind, FeatureMaturity, Project, ProjectState, RunStatus, Scheduler,
+    SessionStatus, Task, TaskStatus,
+};
+use agent_runner_engine::{github, knowledge, organizer};
+use agent_runner_git::Git;
+use agent_runner_store::{Store, StoreError, TaskFilter};
+use axum::extract::{Path as UrlPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use chrono::Utc;
+use futures_util::Stream;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::ServerState;
+
+pub struct ApiError {
+    status: StatusCode,
+    message: String,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({ "error": self.message }))).into_response()
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(error: StoreError) -> Self {
+        let status = match error {
+            StoreError::NotFound(_) => StatusCode::NOT_FOUND,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        ApiError {
+            status,
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<agent_runner_engine::EngineError> for ApiError {
+    fn from(error: agent_runner_engine::EngineError) -> Self {
+        use agent_runner_engine::EngineError;
+        let status = match &error {
+            EngineError::NotFound(_) => StatusCode::NOT_FOUND,
+            EngineError::Invalid(_) => StatusCode::BAD_REQUEST,
+            EngineError::Store(StoreError::NotFound(_)) => StatusCode::NOT_FOUND,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        ApiError {
+            status,
+            message: error.to_string(),
+        }
+    }
+}
+
+type ApiResult = Result<Json<Value>, ApiError>;
+
+async fn with_store<F>(state: &ServerState, work: F) -> ApiResult
+where
+    F: FnOnce(&mut Store) -> Result<Value, ApiError> + Send + 'static,
+{
+    let database = state.database.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut store = Store::open(&database)?;
+        work(&mut store)
+    })
+    .await
+    .map_err(|error| ApiError {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        message: error.to_string(),
+    })?
+    .map(Json)
+}
+
+pub fn routes() -> Router<ServerState> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/overview", get(overview))
+        .route("/projects/{slug}", get(project))
+        .route("/projects/{slug}/tasks", get(tasks))
+        .route("/projects/{slug}/tasks/{key}", get(task))
+        .route("/projects/{slug}/roadmap", get(roadmap))
+        .route("/projects/{slug}/repository", get(repository))
+        .route("/projects/{slug}/knowledge", get(knowledge_view))
+        .route("/projects/{slug}/document", get(document))
+        .route("/sessions", get(sessions))
+        .route("/sessions/{id}", get(session))
+        .route("/activity", get(activity))
+        .route("/settings", get(settings))
+        .route("/events", get(events))
+}
+
+async fn health() -> Json<Value> {
+    Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+}
+
+struct Counts {
+    total: usize,
+    completed: usize,
+    open: usize,
+    running: usize,
+    blocked: usize,
+    failed: usize,
+}
+
+fn counts(tasks: &[Task]) -> Counts {
+    let by = |status: TaskStatus| tasks.iter().filter(|t| t.status == status).count();
+    Counts {
+        total: tasks
+            .iter()
+            .filter(|t| t.status != TaskStatus::Cancelled)
+            .count(),
+        completed: by(TaskStatus::Completed),
+        open: by(TaskStatus::Pending) + by(TaskStatus::Retrying) + by(TaskStatus::Waiting),
+        running: by(TaskStatus::Running) + by(TaskStatus::Verifying),
+        blocked: by(TaskStatus::Blocked),
+        failed: by(TaskStatus::Failed),
+    }
+}
+
+fn plural(count: usize, word: &str) -> String {
+    if count == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{count} {word}s")
+    }
+}
+
+fn summary(store: &Store, project: &Project) -> Result<Value, ApiError> {
+    let tasks = store.list_tasks(project.id, &TaskFilter::default())?;
+    let graph = store.task_graph(project.id)?;
+    let c = counts(&tasks);
+    let features = store.list_features(project.id)?;
+    let verified = features.iter().filter(|f| f.maturity.is_done()).count();
+    let runs = store.list_runs(
+        Some(project.id),
+        &[
+            RunStatus::Running,
+            RunStatus::Waiting,
+            RunStatus::Paused,
+            RunStatus::Queued,
+        ],
+        10,
+    )?;
+    let last_activity = store
+        .recent_events(Some(project.id), None, 1)?
+        .into_iter()
+        .next()
+        .map(|e| e.created_at);
+    let mut parts = Vec::new();
+    let mut status = "quiet";
+    if let Some(blocked) = tasks.iter().find(|t| t.status == TaskStatus::Blocked) {
+        let held = graph.dependents_of(blocked.id).count();
+        let reason = blocked
+            .blocked_reason
+            .clone()
+            .unwrap_or_else(|| blocked.title.clone());
+        parts.push(if held > 0 {
+            format!("{reason} blocks {}.", plural(held, "task"))
+        } else {
+            format!("{reason}.")
+        });
+        status = "needs_you";
+    }
+    if c.failed > 0 {
+        parts.push(format!("{} failed verification.", plural(c.failed, "task")));
+        status = "needs_you";
+    }
+    let running_runs = runs
+        .iter()
+        .filter(|r| r.status == RunStatus::Running)
+        .count();
+    if running_runs > 0 {
+        parts.push(format!("{} working.", plural(running_runs, "agent")));
+        if status == "quiet" {
+            status = "working";
+        }
+    }
+    if let Some(waiting) = runs.iter().find(|r| r.status == RunStatus::Waiting) {
+        let when = waiting
+            .resume_at
+            .map(|at| at.to_rfc3339())
+            .unwrap_or_default();
+        parts.push(format!(
+            "Resumes by itself{}.",
+            if when.is_empty() {
+                String::new()
+            } else {
+                format!(" at {when}")
+            }
+        ));
+        if status == "quiet" {
+            status = "waiting";
+        }
+    }
+    if runs.iter().any(|r| r.status == RunStatus::Paused) && status == "quiet" {
+        status = "paused";
+        parts.push("Paused.".into());
+    }
+    if project.state == ProjectState::Missing {
+        status = "missing";
+        parts.insert(0, "The project folder is missing.".into());
+    }
+    if parts.is_empty() {
+        parts.push(if c.total == 0 {
+            "No tasks yet.".to_string()
+        } else if c.open == 0 && c.running == 0 {
+            "All tasks are done.".to_string()
+        } else {
+            format!("{} left.", plural(c.open, "task"))
+        });
+    }
+    let progress = if features.is_empty() {
+        json!({ "done": c.completed, "total": c.total, "unit": "tasks" })
+    } else {
+        json!({ "done": verified, "total": features.len(), "unit": "features" })
+    };
+    Ok(json!({
+        "slug": project.slug,
+        "key": project.key,
+        "name": project.name,
+        "description": project.description,
+        "stack": project.stack,
+        "profiles": project.profiles,
+        "mode": project.mode,
+        "level": project.org_level,
+        "state": project.state,
+        "root": project.root_path,
+        "status": status,
+        "sentence": parts.join(" "),
+        "progress": progress,
+        "tasks": { "total": c.total, "completed": c.completed, "open": c.open, "running": c.running, "blocked": c.blocked, "failed": c.failed },
+        "last_activity": last_activity,
+    }))
+}
+
+async fn overview(State(state): State<ServerState>) -> ApiResult {
+    with_store(&state, |store| {
+        let projects = store.list_projects()?;
+        let summaries = projects
+            .iter()
+            .filter(|p| p.state != ProjectState::Archived)
+            .map(|p| summary(store, p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let active_sessions = store
+            .list_sessions(None, 200)?
+            .into_iter()
+            .filter(|s| s.status == SessionStatus::Running)
+            .count();
+        Ok(json!({ "projects": summaries, "active_sessions": active_sessions }))
+    })
+    .await
+}
+
+fn task_row(
+    task: &Task,
+    scheduler: &Scheduler<'_>,
+    keys: &HashMap<i64, String>,
+    graph: &agent_runner_core::TaskGraph,
+) -> Value {
+    let readiness = scheduler.readiness(task, Utc::now());
+    json!({
+        "key": task.key,
+        "title": task.title,
+        "status": task.status,
+        "readiness": readiness.label(),
+        "priority": task.priority,
+        "kind": task.kind,
+        "labels": task.labels,
+        "attempts": task.attempts,
+        "max_attempts": task.max_attempts,
+        "blocked_reason": task.blocked_reason,
+        "completion_source": task.completion_source,
+        "depends_on": graph.dependencies_of(task.id).filter_map(|id| keys.get(&id).cloned()).collect::<Vec<_>>(),
+        "blocks": graph.dependents_of(task.id).count(),
+        "milestone_id": task.milestone_id,
+        "feature_id": task.feature_id,
+        "updated_at": task.updated_at,
+        "completed_at": task.completed_at,
+    })
+}
+
+async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String>) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let tasks = store.list_tasks(project.id, &TaskFilter::default())?;
+        let graph = store.task_graph(project.id)?;
+        let scheduler = Scheduler::new(&tasks, &graph);
+        let keys: HashMap<i64, String> = tasks.iter().map(|t| (t.id, t.key.clone())).collect();
+        let milestones = store.list_milestones(project.id)?;
+        let phases: Vec<Value> = milestones
+            .iter()
+            .map(|m| {
+                let linked: Vec<&Task> = tasks.iter().filter(|t| t.milestone_id == Some(m.id)).collect();
+                let done = linked.iter().filter(|t| t.status == TaskStatus::Completed).count();
+                json!({ "key": m.key, "title": m.title, "done": done, "total": linked.len() })
+            })
+            .collect();
+        let blocked: Vec<Value> = tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Blocked || t.status == TaskStatus::Failed)
+            .map(|t| json!({ "key": t.key, "title": t.title, "status": t.status, "reason": t.blocked_reason, "holds": graph.dependents_of(t.id).count() }))
+            .collect();
+        let sessions = store.list_sessions(Some(project.id), 50)?;
+        let working: Vec<Value> = tasks
+            .iter()
+            .filter(|t| t.status.is_active() || t.status == TaskStatus::Retrying)
+            .map(|t| {
+                let session = sessions.iter().find(|s| s.task_id == Some(t.id));
+                json!({
+                    "key": t.key,
+                    "title": t.title,
+                    "status": t.status,
+                    "attempt": t.attempts + 1,
+                    "provider": session.map(|s| s.provider.clone()),
+                    "started_at": session.map(|s| s.started_at),
+                })
+            })
+            .collect();
+        let next: Vec<Value> = scheduler.ready_tasks(Utc::now()).into_iter().take(5).map(|t| task_row(t, &scheduler, &keys, &graph)).collect();
+        let recent = store.recent_events(Some(project.id), None, 40)?;
+        let recently: Vec<Value> = recent
+            .iter()
+            .rev()
+            .filter(|e| matches!(e.kind.as_str(), "task.completed" | "task.attempt_failed" | "run.finished" | "run.waiting" | "session.ended" | "git.commit"))
+            .take(6)
+            .map(|e| json!({ "kind": e.kind, "message": e.message, "at": e.created_at }))
+            .collect();
+        let verifications = store.verifications(project.id, None, 200)?;
+        let mut latest_by_gate: HashMap<String, bool> = HashMap::new();
+        for verification in &verifications {
+            latest_by_gate.entry(verification.gate.clone()).or_insert(verification.passed);
+        }
+        let failing_checks = latest_by_gate.values().filter(|passed| !**passed).count();
+        let repositories = store.list_components(project.id)?.iter().filter(|c| matches!(c.kind, ComponentKind::Repository | ComponentKind::Worktree)).count();
+        let documents = store.list_documents(project.id, None)?.len();
+        let tokens: u64 = store
+            .list_sessions(Some(project.id), 10_000)?
+            .iter()
+            .map(|s| s.usage.input_tokens.unwrap_or(0) + s.usage.output_tokens.unwrap_or(0) + s.usage.cache_read_tokens.unwrap_or(0) + s.usage.cache_write_tokens.unwrap_or(0))
+            .sum();
+        let features = store.list_features(project.id)?;
+        Ok(json!({
+            "summary": summary(store, &project)?,
+            "phases": phases,
+            "features": { "total": features.len(), "verified": features.iter().filter(|f| f.maturity == FeatureMaturity::Verified || f.maturity == FeatureMaturity::ProductionReady).count() },
+            "blocked": blocked,
+            "working": working,
+            "next": next,
+            "recently": recently,
+            "about": { "checks": latest_by_gate.len(), "failing_checks": failing_checks, "repositories": repositories, "documents": documents, "tokens": tokens, "sessions": sessions.len() },
+        }))
+    })
+    .await
+}
+
+async fn tasks(State(state): State<ServerState>, UrlPath(slug): UrlPath<String>) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let tasks = store.list_tasks(project.id, &TaskFilter::default())?;
+        let graph = store.task_graph(project.id)?;
+        let scheduler = Scheduler::new(&tasks, &graph);
+        let keys: HashMap<i64, String> = tasks.iter().map(|t| (t.id, t.key.clone())).collect();
+        let sessions = store.list_sessions(Some(project.id), 200)?;
+        let rows: Vec<Value> = tasks
+            .iter()
+            .map(|t| {
+                let mut row = task_row(t, &scheduler, &keys, &graph);
+                if let Some(session) = sessions
+                    .iter()
+                    .find(|s| s.task_id == Some(t.id) && s.status == SessionStatus::Running)
+                {
+                    row["session"] =
+                        json!({ "provider": session.provider, "started_at": session.started_at });
+                }
+                row
+            })
+            .collect();
+        Ok(json!({ "project": project.slug, "tasks": rows }))
+    })
+    .await
+}
+
+async fn task(
+    State(state): State<ServerState>,
+    UrlPath((slug, key)): UrlPath<(String, String)>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        Ok(serde_json::to_value(organizer::task_view(store, &project, &key)?).unwrap_or_default())
+    })
+    .await
+}
+
+async fn roadmap(State(state): State<ServerState>, UrlPath(slug): UrlPath<String>) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let tasks = store.list_tasks(project.id, &TaskFilter::default())?;
+        let entry = |t: &Task| json!({ "key": t.key, "title": t.title, "status": t.status, "blocked_reason": t.blocked_reason, "priority": t.priority });
+        let mut phases: Vec<Value> = store
+            .list_milestones(project.id)?
+            .iter()
+            .map(|m| {
+                let linked: Vec<Value> = tasks.iter().filter(|t| t.milestone_id == Some(m.id)).map(entry).collect();
+                json!({ "key": m.key, "title": m.title, "description": m.description, "tasks": linked })
+            })
+            .collect();
+        let unplanned: Vec<Value> = tasks.iter().filter(|t| t.milestone_id.is_none()).map(entry).collect();
+        if !unplanned.is_empty() {
+            phases.push(json!({ "key": null, "title": "Unscheduled", "description": null, "tasks": unplanned }));
+        }
+        let features: Vec<Value> = store
+            .list_features(project.id)?
+            .iter()
+            .map(|f| {
+                let linked = tasks.iter().filter(|t| t.feature_id == Some(f.id)).count();
+                let done = tasks.iter().filter(|t| t.feature_id == Some(f.id) && t.status == TaskStatus::Completed).count();
+                json!({ "key": f.key, "title": f.title, "maturity": f.maturity, "tasks": linked, "done": done, "updated_at": f.updated_at })
+            })
+            .collect();
+        let requirements = store.list_requirements(project.id)?;
+        Ok(json!({ "phases": phases, "features": features, "requirements": requirements }))
+    })
+    .await
+}
+
+async fn repository(State(state): State<ServerState>, UrlPath(slug): UrlPath<String>) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let root = Path::new(&project.root_path).to_path_buf();
+        let mut repositories = Vec::new();
+        for component in store.list_components(project.id)? {
+            if !matches!(component.kind, ComponentKind::Repository | ComponentKind::Worktree) {
+                continue;
+            }
+            let path = if Path::new(&component.path).is_absolute() { component.path.clone().into() } else { root.join(&component.path) };
+            let Some(git) = Git::try_open(&path) else { continue };
+            repositories.push(json!({
+                "path": if component.path.is_empty() { ".".to_string() } else { component.path.clone() },
+                "remote": component.vcs_remote,
+                "status": git.status().ok(),
+                "commits": git.log(10, None).unwrap_or_default(),
+                "branches": git.branches().unwrap_or_default(),
+            }));
+        }
+        let mut cached = serde_json::Map::new();
+        for resource in github::Resource::ALL {
+            if let Some((data, fetched_at)) = store.github_cache(project.id, resource.key())? {
+                cached.insert(resource.key().to_string(), json!({ "data": data, "fetched_at": fetched_at }));
+            }
+        }
+        Ok(json!({ "repositories": repositories, "github": cached, "github_repository": github::repository_for(&project).ok() }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+}
+
+async fn knowledge_view(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+    Query(query): Query<SearchQuery>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        if let Some(text) = query.q.filter(|q| !q.trim().is_empty()) {
+            return Ok(json!({ "results": knowledge::search(store, &project, &text, 20)? }));
+        }
+        let documents: Vec<Value> = store
+            .list_documents(project.id, None)?
+            .iter()
+            .map(|d| json!({ "path": d.path, "title": d.title, "kind": d.kind, "size": d.size_bytes, "modified_at": d.modified_at }))
+            .collect();
+        let start_here: Vec<&Value> = documents
+            .iter()
+            .filter(|d| matches!(d["kind"].as_str(), Some("readme" | "instructions" | "contributing" | "architecture")))
+            .collect();
+        let memories = store.list_memories(project.id, &[], None, 50)?;
+        let prompts = store.list_prompts(Some(project.id))?;
+        Ok(json!({ "start_here": start_here, "documents": documents, "memories": memories, "prompts": prompts }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct DocumentQuery {
+    path: String,
+}
+
+async fn document(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+    Query(query): Query<DocumentQuery>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let item = knowledge::expand(store, &project, &format!("doc:{}", query.path))?;
+        let kind = store
+            .list_documents(project.id, None)?
+            .into_iter()
+            .find(|d| d.path == query.path)
+            .map(|d| d.kind)
+            .unwrap_or(DocumentKind::Document);
+        Ok(json!({ "path": query.path, "kind": kind, "body": item.body, "truncated": item.truncated }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ProjectQuery {
+    project: Option<String>,
+}
+
+async fn sessions(
+    State(state): State<ServerState>,
+    Query(query): Query<ProjectQuery>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = query
+            .project
+            .map(|slug| store.find_project(&slug))
+            .transpose()?;
+        let projects: HashMap<i64, String> = store
+            .list_projects()?
+            .into_iter()
+            .map(|p| (p.id, p.slug))
+            .collect();
+        let sessions: Vec<Value> = store
+            .list_sessions(project.map(|p| p.id), 200)?
+            .into_iter()
+            .map(|s| {
+                let mut value = serde_json::to_value(&s).unwrap_or_default();
+                value["project"] = json!(projects.get(&s.project_id));
+                value
+            })
+            .collect();
+        Ok(json!({ "sessions": sessions }))
+    })
+    .await
+}
+
+async fn session(State(state): State<ServerState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    with_store(&state, move |store| {
+        let session = store.session(&id)?;
+        let events: Vec<_> = store
+            .recent_events(Some(session.project_id), session.run_id.as_deref(), 400)?
+            .into_iter()
+            .filter(|e| e.session_id.as_deref() == Some(session.id.as_str()))
+            .collect();
+        let project = store.project(session.project_id)?;
+        Ok(json!({ "session": session, "project": project.slug, "events": events }))
+    })
+    .await
+}
+
+async fn activity(
+    State(state): State<ServerState>,
+    Query(query): Query<ProjectQuery>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = query.project.map(|slug| store.find_project(&slug)).transpose()?;
+        let projects: HashMap<i64, String> = store.list_projects()?.into_iter().map(|p| (p.id, p.slug)).collect();
+        let mut events = store.recent_events(project.map(|p| p.id), None, 150)?;
+        events.reverse();
+        let rows: Vec<Value> = events
+            .into_iter()
+            .filter(|e| !e.kind.starts_with("agent."))
+            .map(|e| json!({ "id": e.id, "kind": e.kind, "message": e.message, "at": e.created_at, "project": e.project_id.and_then(|id| projects.get(&id).cloned()) }))
+            .collect();
+        Ok(json!({ "events": rows }))
+    })
+    .await
+}
+
+async fn settings(State(state): State<ServerState>) -> ApiResult {
+    let paths = state.paths.clone();
+    with_store(&state, move |store| {
+        let config = agent_runner_config::AppConfig::load(&paths.config_file()).unwrap_or_default();
+        let workspaces = store.list_workspaces()?;
+        let daemon = std::fs::read_to_string(paths.run_dir().join("daemon.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let daemon_running = daemon
+            .as_ref()
+            .and_then(|d| d["heartbeat_at"].as_str())
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .is_some_and(|at| Utc::now() - at.with_timezone(&Utc) < chrono::Duration::seconds(60));
+        Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "data_dir": paths.data_dir,
+            "config_file": paths.config_file(),
+            "default_provider": config.default_provider,
+            "providers": config.providers.keys().collect::<Vec<_>>(),
+            "runs": config.runs,
+            "workspaces": workspaces,
+            "daemon": { "running": daemon_running, "state": daemon },
+        }))
+    })
+    .await
+}
+
+async fn events(
+    State(state): State<ServerState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let database = state.database.clone();
+    let start = tokio::task::spawn_blocking({
+        let database = database.clone();
+        move || {
+            Store::open(&database)
+                .and_then(|store| store.latest_event_id())
+                .unwrap_or(0)
+        }
+    })
+    .await
+    .unwrap_or(0);
+    let stream = futures_util::stream::unfold(start, move |last| {
+        let database = database.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let database = database.clone();
+                let fresh = tokio::task::spawn_blocking(move || {
+                    Store::open(&database)
+                        .and_then(|store| store.events_after(last, None, 100))
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+                if let Some(newest) = fresh.last() {
+                    let projects: Vec<Option<i64>> = fresh.iter().map(|e| e.project_id).collect();
+                    let event = Event::default().event("change").data(
+                        json!({ "last_id": newest.id, "count": fresh.len(), "projects": projects })
+                            .to_string(),
+                    );
+                    return Some((Ok(event), newest.id));
+                }
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}

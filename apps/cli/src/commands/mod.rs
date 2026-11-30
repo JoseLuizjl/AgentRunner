@@ -1,5 +1,6 @@
 mod context;
 pub mod daemon;
+mod dashboard;
 mod data;
 mod doctor;
 mod export;
@@ -71,6 +72,7 @@ pub fn dispatch(app: &mut App, command: Command) -> CliResult {
         Command::Hook { provider } => hook::run(app, &provider),
         Command::Github { command } => github::run(app, command),
         Command::Repo { command } => repo::run(app, command),
+        Command::Dashboard { port, no_open } => dashboard::run(app, port, no_open),
         Command::Memory { command } => memory::run(app, command),
         Command::Context { command } => context::run(app, command),
         Command::Build(args) => run::mode(app, Mode::Build, args, None),

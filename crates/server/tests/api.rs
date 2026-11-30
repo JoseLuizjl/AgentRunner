@@ -1,0 +1,212 @@
+use agent_runner_config::AppPaths;
+use agent_runner_server::{ServerState, router};
+use agent_runner_store::{NewProject, NewTask, Store};
+use axum::body::{Body, to_bytes};
+use axum::http::{Method, Request, StatusCode, header};
+use tower::ServiceExt;
+
+const PORT: u16 = 43871;
+const TOKEN: &str = "test-token";
+
+fn setup() -> (tempfile::TempDir, ServerState) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = AppPaths::rooted(dir.path());
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).expect("mkdir");
+    std::fs::write(root.join("README.md"), "# Demo\n\nDemo project.").expect("write");
+    let mut store = Store::open(&paths.database()).expect("store");
+    let project = store
+        .insert_project(&NewProject {
+            name: "Demo".into(),
+            root_path: root.to_string_lossy().to_string(),
+            ..NewProject::default()
+        })
+        .expect("project");
+    let blocker = store
+        .create_task(project.id, &NewTask::titled("Choose a currency"))
+        .expect("task");
+    let dependent = store
+        .create_task(project.id, &NewTask::titled("Convert totals"))
+        .expect("task");
+    store.add_dependency(dependent.id, blocker.id).expect("dep");
+    store
+        .transition_task(
+            blocker.id,
+            agent_runner_core::TaskStatus::Blocked,
+            Some("Needs a product decision"),
+            "user",
+            None,
+            None,
+        )
+        .expect("block");
+    let state = ServerState {
+        database: paths.database(),
+        paths,
+        token: std::sync::Arc::new(TOKEN.into()),
+        port: PORT,
+    };
+    (dir, state)
+}
+
+fn request(method: Method, uri: &str, host: &str, token: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, host);
+    if let Some(token) = token {
+        builder = builder.header(header::COOKIE, format!("agent_runner_session={token}"));
+    }
+    builder.body(Body::empty()).expect("request")
+}
+
+async fn json(response: axum::response::Response) -> serde_json::Value {
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+    serde_json::from_slice(&bytes).expect("json")
+}
+
+#[tokio::test]
+async fn rejects_foreign_hosts_missing_tokens_and_writes() {
+    let (_dir, state) = setup();
+    let app = router(state);
+    let host = format!("127.0.0.1:{PORT}");
+    let foreign = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/overview",
+            "attacker.example:43871",
+            Some(TOKEN),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(foreign.status(), StatusCode::MISDIRECTED_REQUEST);
+    let anonymous = app
+        .clone()
+        .oneshot(request(Method::GET, "/api/v1/overview", &host, None))
+        .await
+        .expect("call");
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    let wrong = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/overview",
+            &host,
+            Some("nope"),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    let write = app
+        .clone()
+        .oneshot(request(
+            Method::POST,
+            "/api/v1/overview",
+            &host,
+            Some(TOKEN),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(write.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let exchange = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            &format!("/?token={TOKEN}"),
+            &host,
+            None,
+        ))
+        .await
+        .expect("call");
+    assert_eq!(exchange.status(), StatusCode::SEE_OTHER);
+    let cookie = exchange
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    assert_eq!(
+        exchange
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok()),
+        Some("/")
+    );
+    let ok = app
+        .oneshot(request(Method::GET, "/api/v1/health", &host, Some(TOKEN)))
+        .await
+        .expect("call");
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert!(ok.headers().get(header::CONTENT_SECURITY_POLICY).is_some());
+}
+
+#[tokio::test]
+async fn serves_project_views_from_the_store() {
+    let (_dir, state) = setup();
+    let app = router(state);
+    let host = format!("localhost:{PORT}");
+    let overview = json(
+        app.clone()
+            .oneshot(request(Method::GET, "/api/v1/overview", &host, Some(TOKEN)))
+            .await
+            .expect("call"),
+    )
+    .await;
+    let project = &overview["projects"][0];
+    assert_eq!(project["slug"], "demo");
+    assert_eq!(project["status"], "needs_you");
+    assert!(
+        project["sentence"]
+            .as_str()
+            .expect("sentence")
+            .contains("blocks 1 task")
+    );
+    let details = json(
+        app.clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects/demo",
+                &host,
+                Some(TOKEN),
+            ))
+            .await
+            .expect("call"),
+    )
+    .await;
+    assert_eq!(details["blocked"][0]["holds"], 1);
+    let tasks = json(
+        app.clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects/demo/tasks",
+                &host,
+                Some(TOKEN),
+            ))
+            .await
+            .expect("call"),
+    )
+    .await;
+    assert_eq!(tasks["tasks"][1]["readiness"], "blocked_by_dependency");
+    let missing = app
+        .clone()
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/projects/nope",
+            &host,
+            Some(TOKEN),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let traversal = app
+        .oneshot(request(
+            Method::GET,
+            "/api/v1/projects/demo/document?path=../../secret.txt",
+            &host,
+            Some(TOKEN),
+        ))
+        .await
+        .expect("call");
+    assert!(traversal.status().is_client_error());
+}
