@@ -186,3 +186,57 @@ fn provider_list_reports_configured_command_provider() {
     assert_eq!(fake["support"], "custom");
     assert!(list.iter().any(|p| p["id"] == "claude"));
 }
+
+#[test]
+fn daemon_executes_queued_runs() {
+    let sandbox = Sandbox::new();
+    let root = configure(&sandbox);
+    json_in(&sandbox, &root, &["init"]);
+    json_in(&sandbox, &root, &["project", "trust"]);
+    json_in(&sandbox, &root, &["task", "add", "Queued work"]);
+    let queued = json_in(&sandbox, &root, &["start", "--queue"]);
+    assert_eq!(queued["run"]["status"], "queued");
+    json_in(&sandbox, &root, &["daemon", "run", "--once"]);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let runs = json_in(&sandbox, &root, &["run", "list"]);
+        if runs[0]["status"] == "completed" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "queued run was not executed: {}",
+            runs[0]["status"]
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+#[test]
+fn daemon_start_status_and_stop() {
+    let sandbox = Sandbox::new();
+    let started = sandbox.json(&["daemon", "start"]);
+    assert_eq!(started["started"], true);
+    let status = sandbox.json(&["daemon", "status"]);
+    assert_eq!(status["running"], true);
+    let again = sandbox.json(&["daemon", "start"]);
+    assert_eq!(again["started"], false);
+    sandbox.json(&["daemon", "stop"]);
+    let status = sandbox.json(&["daemon", "status"]);
+    assert_eq!(status["running"], false);
+}
+
+#[test]
+fn daemon_install_previews_without_applying() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .cmd()
+        .args(["--json", "daemon", "install"])
+        .output()
+        .expect("run");
+    if cfg!(any(windows, target_os = "linux")) {
+        assert!(output.status.success());
+        let plan: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+        assert_eq!(plan["dry_run"], true);
+    }
+}
