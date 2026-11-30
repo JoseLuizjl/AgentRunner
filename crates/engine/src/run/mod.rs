@@ -1,0 +1,1349 @@
+mod prompt;
+mod supervisor;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use agent_runner_config::{AppPaths, ProjectConfig, VerificationCommand};
+use agent_runner_core::text::{excerpt, normalized_hash};
+use agent_runner_core::{
+    Checkpoint, CompletionSource, ExitReason, MemoryKind, Project, Provenance, Run, RunBudget,
+    RunScope, RunStatus, SessionOrigin, SessionStatus, Task, TaskKind, TaskStatus,
+};
+use agent_runner_git::Git;
+use agent_runner_process::CancelFlag;
+use agent_runner_providers::{
+    AgentExecutor, ExecutionOutcome, ExecutionRequest, Failure, FailureKind, ProviderEvent,
+};
+use agent_runner_store::{
+    NewEvent, NewMemory, NewRequirement, NewRun, NewSession, SessionOutcome, Store,
+};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+
+pub use prompt::{PromptInputs, build_task_prompt};
+pub use supervisor::{STALE_AFTER, Supervisor};
+
+use crate::context::{self, DEFAULT_BUDGET_TOKENS};
+use crate::organizer;
+use crate::report::{ReportedStatus, parse_report};
+use crate::verification::{self, VerificationContext};
+use crate::{EngineError, EngineResult};
+
+pub type ExecutorFactory<'a> = dyn Fn(&str) -> Result<Box<dyn AgentExecutor>, String> + 'a;
+
+#[derive(Debug, Clone)]
+pub struct RunRequest {
+    pub provider: String,
+    pub scope: RunScope,
+    pub budget: RunBudget,
+    pub workflow: String,
+    pub allow_provider_fallback: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct DriveOptions {
+    pub wait_for_limits: bool,
+    pub max_foreground_wait: chrono::Duration,
+    pub fallback_providers: Vec<String>,
+    pub max_usage_limit_waits: u32,
+    pub context_budget_tokens: usize,
+    pub workflow_instructions: Option<String>,
+    pub retry_base: chrono::Duration,
+}
+
+impl Default for DriveOptions {
+    fn default() -> Self {
+        DriveOptions {
+            wait_for_limits: true,
+            max_foreground_wait: chrono::Duration::hours(6),
+            fallback_providers: Vec::new(),
+            max_usage_limit_waits: 6,
+            context_budget_tokens: DEFAULT_BUDGET_TOKENS,
+            workflow_instructions: None,
+            retry_base: chrono::Duration::seconds(30),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "notice", rename_all = "snake_case")]
+pub enum Notice {
+    RunStarted {
+        run_id: String,
+        provider: String,
+    },
+    TaskStarted {
+        key: String,
+        title: String,
+        attempt: u32,
+        provider: String,
+    },
+    Agent {
+        summary: String,
+    },
+    Gate {
+        name: String,
+        passed: bool,
+        duration_ms: u64,
+    },
+    TaskCompleted {
+        key: String,
+        source: CompletionSource,
+        summary: Option<String>,
+    },
+    TaskRetry {
+        key: String,
+        reason: String,
+        exhausted: bool,
+    },
+    TaskBlocked {
+        key: String,
+        reason: String,
+    },
+    Waiting {
+        until: DateTime<Utc>,
+        reason: String,
+        detached: bool,
+    },
+    ProviderSwitched {
+        from: String,
+        to: String,
+    },
+    Info {
+        message: String,
+    },
+}
+
+pub struct Engine<'a> {
+    pub store: &'a mut Store,
+    pub paths: &'a AppPaths,
+    pub executors: &'a ExecutorFactory<'a>,
+    pub notify: &'a mut dyn FnMut(&Notice),
+}
+
+enum Iteration {
+    Completed,
+    Attempted,
+    Skipped,
+    Transient(Failure),
+    Stop,
+    Fatal(RunStatus, ExitReason, String),
+}
+
+enum WaitResult {
+    Elapsed,
+    Stopped,
+    Paused,
+}
+
+pub fn create_run(store: &mut Store, project: &Project, request: &RunRequest) -> EngineResult<Run> {
+    Ok(store.create_run(&NewRun {
+        project_id: project.id,
+        provider: request.provider.clone(),
+        workflow: request.workflow.clone(),
+        scope: request.scope.clone(),
+        budget: request.budget.clone(),
+        allow_provider_fallback: request.allow_provider_fallback,
+        status: RunStatus::Queued,
+    })?)
+}
+
+pub fn recover_stale_runs(store: &mut Store) -> EngineResult<Vec<Run>> {
+    let stale = store.mark_stale_runs_interrupted(Utc::now() - STALE_AFTER)?;
+    for run in &stale {
+        let released = store.release_leases_owned_by(&run.id)?;
+        store.add_event(&NewEvent {
+            project_id: Some(run.project_id),
+            run_id: Some(run.id.clone()),
+            kind: "run.interrupted".into(),
+            message: format!(
+                "run stopped responding; {} task lease(s) released for recovery",
+                released.len()
+            ),
+            ..NewEvent::default()
+        })?;
+    }
+    Ok(stale)
+}
+
+fn short(id: &str) -> &str {
+    &id[..id.len().min(8)]
+}
+
+fn jitter_fraction() -> f64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    (f64::from(nanos % 1000) / 1000.0) * 0.4 - 0.2
+}
+
+pub fn limit_backoff(waits: u32) -> chrono::Duration {
+    let base = 5.0 * 60.0 * 2f64.powi(waits.min(5) as i32);
+    let capped = base.min(2.0 * 3600.0);
+    chrono::Duration::seconds((capped * (1.0 + jitter_fraction())) as i64)
+}
+
+pub fn retry_cooldown(base: chrono::Duration, attempts: u32) -> chrono::Duration {
+    let scaled = base * (1i32 << attempts.saturating_sub(1).min(5));
+    scaled.min(chrono::Duration::minutes(10))
+}
+
+fn commit_prefix(kind: TaskKind) -> &'static str {
+    match kind {
+        TaskKind::Bug => "fix",
+        TaskKind::Refactor | TaskKind::Debt => "refactor",
+        TaskKind::Docs => "docs",
+        TaskKind::Test => "test",
+        TaskKind::Chore | TaskKind::Research => "chore",
+        _ => "feat",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn event(
+    store: &mut Store,
+    project: &Project,
+    run_id: &str,
+    task: Option<&Task>,
+    session: Option<&str>,
+    kind: &str,
+    message: String,
+    payload: serde_json::Value,
+) {
+    let _ = store.add_event(&NewEvent {
+        project_id: Some(project.id),
+        run_id: Some(run_id.to_string()),
+        session_id: session.map(str::to_string),
+        task_id: task.map(|t| t.id),
+        kind: kind.to_string(),
+        message,
+        payload,
+    });
+}
+
+fn wait_until(
+    store: &mut Store,
+    run_id: &str,
+    until: DateTime<Utc>,
+    cancel: &CancelFlag,
+) -> EngineResult<WaitResult> {
+    let mut last_check = Instant::now() - Duration::from_secs(10);
+    while Utc::now() < until {
+        if cancel.is_cancelled() {
+            return Ok(WaitResult::Stopped);
+        }
+        if last_check.elapsed() >= Duration::from_secs(2) {
+            let run = store.run(run_id)?;
+            if run.stop_requested {
+                return Ok(WaitResult::Stopped);
+            }
+            if run.pause_requested {
+                return Ok(WaitResult::Paused);
+            }
+            last_check = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(WaitResult::Elapsed)
+}
+
+pub fn drive(engine: &mut Engine<'_>, run_id: &str, options: &DriveOptions) -> EngineResult<Run> {
+    recover_stale_runs(engine.store)?;
+    let run = engine.store.run(run_id)?;
+    let run_id = run.id.clone();
+    if !engine
+        .store
+        .claim_run(&run_id, std::process::id(), Utc::now() - STALE_AFTER)?
+    {
+        return Err(EngineError::Invalid(format!(
+            "run {} is {} and cannot be started{}",
+            short(&run_id),
+            run.status,
+            if run.status == RunStatus::Running {
+                " (another process is executing it)"
+            } else {
+                ""
+            }
+        )));
+    }
+    engine.store.release_leases_owned_by(&run_id)?;
+    let project = engine.store.project(run.project_id)?;
+    engine
+        .store
+        .reclaim_expired_leases(Some(project.id), Utc::now())?;
+    let cancel = CancelFlag::new();
+    let supervisor = engine
+        .store
+        .path()
+        .map(|path| Supervisor::start(path.to_path_buf(), run_id.clone(), cancel.clone()));
+    event(
+        engine.store,
+        &project,
+        &run_id,
+        None,
+        None,
+        "run.started",
+        format!("run started with {}", run.provider),
+        serde_json::json!({ "provider": run.provider }),
+    );
+    (engine.notify)(&Notice::RunStarted {
+        run_id: run_id.clone(),
+        provider: run.provider.clone(),
+    });
+    let result = run_loop(
+        engine,
+        &project,
+        &run_id,
+        options,
+        &cancel,
+        supervisor.as_ref(),
+    );
+    drop(supervisor);
+    engine.store.release_leases_owned_by(&run_id)?;
+    let (status, reason, message) = match result {
+        Ok(exit) => exit,
+        Err(error) => (RunStatus::Failed, ExitReason::Error, error.to_string()),
+    };
+    let finished = engine.store.finish_run(&run_id, status, reason)?;
+    event(
+        engine.store,
+        &project,
+        &run_id,
+        None,
+        None,
+        "run.finished",
+        message.clone(),
+        serde_json::json!({ "status": status, "reason": reason }),
+    );
+    (engine.notify)(&Notice::Info { message });
+    Ok(finished)
+}
+
+fn run_loop(
+    engine: &mut Engine<'_>,
+    project: &Project,
+    run_id: &str,
+    options: &DriveOptions,
+    cancel: &CancelFlag,
+    supervisor: Option<&Supervisor>,
+) -> EngineResult<(RunStatus, ExitReason, String)> {
+    let started = Instant::now();
+    let mut usage_waits = 0u32;
+    loop {
+        let run = engine.store.run(run_id)?;
+        if run.stop_requested || cancel.is_cancelled() {
+            return Ok((
+                RunStatus::Stopped,
+                ExitReason::StopRequested,
+                "run stopped on request".into(),
+            ));
+        }
+        if run.pause_requested {
+            return Ok((
+                RunStatus::Paused,
+                ExitReason::PauseRequested,
+                "run paused; resume with `agent-runner resume`".into(),
+            ));
+        }
+        let budget = &run.budget;
+        if budget
+            .max_iterations
+            .is_some_and(|max| run.iterations >= max)
+        {
+            return Ok((
+                RunStatus::Stopped,
+                ExitReason::BudgetExhausted,
+                format!("iteration budget of {} reached", run.iterations),
+            ));
+        }
+        if budget
+            .max_tasks
+            .is_some_and(|max| run.tasks_completed >= max)
+        {
+            return Ok((
+                RunStatus::Completed,
+                ExitReason::BudgetExhausted,
+                format!("completed the requested {} task(s)", run.tasks_completed),
+            ));
+        }
+        if budget
+            .max_minutes
+            .is_some_and(|max| started.elapsed() >= Duration::from_secs(u64::from(max) * 60))
+        {
+            return Ok((
+                RunStatus::Stopped,
+                ExitReason::BudgetExhausted,
+                "time budget reached".into(),
+            ));
+        }
+        if run.consecutive_no_progress >= budget.max_consecutive_no_progress.max(1) {
+            return Ok((
+                RunStatus::Stopped,
+                ExitReason::NoProgress,
+                format!(
+                    "stopped after {} consecutive iterations without completing a task",
+                    run.consecutive_no_progress
+                ),
+            ));
+        }
+
+        if let Some(state) = engine.store.provider_state(&run.provider)?
+            && state.status == "waiting"
+            && state.resume_at.is_some_and(|at| at > Utc::now())
+        {
+            let failure = Failure {
+                kind: FailureKind::UsageLimit,
+                message: state
+                    .reason
+                    .unwrap_or_else(|| "provider is waiting for a usage reset".into()),
+                retry_at: state.resume_at,
+            };
+            match handle_limit(
+                engine,
+                project,
+                &run,
+                &failure,
+                options,
+                cancel,
+                &mut usage_waits,
+            )? {
+                Some(exit) => return Ok(exit),
+                None => continue,
+            }
+        }
+
+        let next = organizer::next_task(engine.store, project, &run.scope)?;
+        let Some(task) = next.task else {
+            if let Some(wake) = next.next_wake {
+                (engine.notify)(&Notice::Info {
+                    message: format!(
+                        "waiting until {} for a retry cooldown",
+                        wake.format("%H:%M:%S")
+                    ),
+                });
+                match wait_until(engine.store, run_id, wake, cancel)? {
+                    WaitResult::Elapsed => continue,
+                    WaitResult::Stopped => {
+                        return Ok((
+                            RunStatus::Stopped,
+                            ExitReason::StopRequested,
+                            "run stopped on request".into(),
+                        ));
+                    }
+                    WaitResult::Paused => {
+                        return Ok((
+                            RunStatus::Paused,
+                            ExitReason::PauseRequested,
+                            "run paused".into(),
+                        ));
+                    }
+                }
+            }
+            if next.waiting_count > 0 || next.blocked_count > 0 || next.failed_count > 0 {
+                return Ok((
+                    RunStatus::Completed,
+                    ExitReason::NoActionableTasks,
+                    format!(
+                        "no actionable tasks remain ({} waiting on others, {} blocked, {} failed)",
+                        next.waiting_count, next.blocked_count, next.failed_count
+                    ),
+                ));
+            }
+            return Ok((
+                RunStatus::Completed,
+                ExitReason::ScopeComplete,
+                "all tasks in scope are complete".into(),
+            ));
+        };
+
+        let iteration = run_task(engine, project, &run, &task, options, cancel, supervisor)?;
+        if let Some(supervisor) = supervisor {
+            supervisor.clear_lease();
+        }
+        let run = engine.store.run(run_id)?;
+        let (completed, progress) = match &iteration {
+            Iteration::Completed => (1, true),
+            Iteration::Attempted => (0, false),
+            _ => (0, true),
+        };
+        let no_progress = if progress {
+            0
+        } else {
+            run.consecutive_no_progress + 1
+        };
+        let iterations = if matches!(iteration, Iteration::Skipped) {
+            run.iterations
+        } else {
+            run.iterations + 1
+        };
+        engine.store.record_run_progress(
+            run_id,
+            iterations,
+            run.tasks_completed + completed,
+            no_progress,
+        )?;
+        match iteration {
+            Iteration::Completed | Iteration::Attempted | Iteration::Skipped => {
+                usage_waits = if matches!(iteration, Iteration::Completed) {
+                    0
+                } else {
+                    usage_waits
+                };
+            }
+            Iteration::Stop => {
+                return Ok((
+                    RunStatus::Stopped,
+                    ExitReason::StopRequested,
+                    "run stopped on request".into(),
+                ));
+            }
+            Iteration::Fatal(status, reason, message) => return Ok((status, reason, message)),
+            Iteration::Transient(failure) => {
+                let run = engine.store.run(run_id)?;
+                if let Some(exit) = handle_limit(
+                    engine,
+                    project,
+                    &run,
+                    &failure,
+                    options,
+                    cancel,
+                    &mut usage_waits,
+                )? {
+                    return Ok(exit);
+                }
+            }
+        }
+    }
+}
+
+fn handle_limit(
+    engine: &mut Engine<'_>,
+    project: &Project,
+    run: &Run,
+    failure: &Failure,
+    options: &DriveOptions,
+    cancel: &CancelFlag,
+    usage_waits: &mut u32,
+) -> EngineResult<Option<(RunStatus, ExitReason, String)>> {
+    let now = Utc::now();
+    let resume_at = failure
+        .retry_at
+        .filter(|at| *at > now)
+        .unwrap_or_else(|| now + limit_backoff(*usage_waits));
+    *usage_waits += 1;
+    engine.store.set_provider_state(
+        &run.provider,
+        "waiting",
+        Some(&failure.message),
+        Some(resume_at),
+        true,
+    )?;
+    if run.allow_provider_fallback {
+        for candidate in &options.fallback_providers {
+            if candidate == &run.provider {
+                continue;
+            }
+            let available = engine.store.provider_state(candidate)?.is_none_or(|state| {
+                state.status != "waiting" || state.resume_at.is_none_or(|at| at <= now)
+            });
+            if available && (engine.executors)(candidate).is_ok() {
+                engine.store.set_run_provider(&run.id, candidate)?;
+                event(
+                    engine.store,
+                    project,
+                    &run.id,
+                    None,
+                    None,
+                    "provider.fallback",
+                    format!("switched from {} to {candidate}", run.provider),
+                    serde_json::json!({ "from": run.provider, "to": candidate, "reason": failure.message }),
+                );
+                (engine.notify)(&Notice::ProviderSwitched {
+                    from: run.provider.clone(),
+                    to: candidate.clone(),
+                });
+                return Ok(None);
+            }
+        }
+    }
+    let reason = format!("{} ({})", failure.message, failure.kind.as_str());
+    let exit_reason = if failure.kind == FailureKind::UsageLimit {
+        ExitReason::UsageLimit
+    } else {
+        ExitReason::ProviderUnavailable
+    };
+    if *usage_waits > options.max_usage_limit_waits {
+        return Ok(Some((
+            RunStatus::Failed,
+            exit_reason,
+            format!(
+                "gave up after {} provider waits: {reason}",
+                *usage_waits - 1
+            ),
+        )));
+    }
+    let wait = resume_at - now;
+    if options.wait_for_limits && wait <= options.max_foreground_wait {
+        engine
+            .store
+            .set_run_wait_info(&run.id, Some(resume_at), Some(&reason))?;
+        event(
+            engine.store,
+            project,
+            &run.id,
+            None,
+            None,
+            "run.waiting",
+            format!("waiting until {resume_at}: {reason}"),
+            serde_json::json!({ "resume_at": resume_at, "known_reset": failure.retry_at.is_some() }),
+        );
+        (engine.notify)(&Notice::Waiting {
+            until: resume_at,
+            reason: reason.clone(),
+            detached: false,
+        });
+        let result = wait_until(engine.store, &run.id, resume_at, cancel)?;
+        engine.store.set_run_wait_info(&run.id, None, None)?;
+        return Ok(match result {
+            WaitResult::Elapsed => {
+                engine
+                    .store
+                    .set_provider_state(&run.provider, "available", None, None, false)?;
+                None
+            }
+            WaitResult::Stopped => Some((
+                RunStatus::Stopped,
+                ExitReason::StopRequested,
+                "run stopped on request".into(),
+            )),
+            WaitResult::Paused => Some((
+                RunStatus::Paused,
+                ExitReason::PauseRequested,
+                "run paused".into(),
+            )),
+        });
+    }
+    engine
+        .store
+        .set_run_waiting(&run.id, Some(resume_at), &reason)?;
+    event(
+        engine.store,
+        project,
+        &run.id,
+        None,
+        None,
+        "run.waiting",
+        format!("waiting until {resume_at}: {reason}"),
+        serde_json::json!({ "resume_at": resume_at, "detached": true }),
+    );
+    (engine.notify)(&Notice::Waiting {
+        until: resume_at,
+        reason: reason.clone(),
+        detached: true,
+    });
+    Ok(Some((
+        RunStatus::Waiting,
+        exit_reason,
+        format!(
+            "waiting until {} ({reason}); the daemon resumes it automatically",
+            resume_at.format("%Y-%m-%d %H:%M UTC")
+        ),
+    )))
+}
+
+struct Workspace {
+    git: Option<Git>,
+    baseline_head: Option<String>,
+    baseline_dirty: Vec<String>,
+}
+
+impl Workspace {
+    fn snapshot(root: &Path) -> Workspace {
+        let git = Git::try_open(root);
+        let baseline_head = git.as_ref().and_then(Git::head);
+        let baseline_dirty = git
+            .as_ref()
+            .and_then(|git| git.status().ok())
+            .map(|status| {
+                status
+                    .changes
+                    .into_iter()
+                    .map(|change| change.path)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Workspace {
+            git,
+            baseline_head,
+            baseline_dirty,
+        }
+    }
+
+    fn changed_files(&self, reported: &[String]) -> Vec<String> {
+        match &self.git {
+            Some(git) => git
+                .changed_files_since(self.baseline_head.as_deref())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|file| {
+                    !self.baseline_dirty.contains(file) && !file.starts_with(".agent-runner/")
+                })
+                .collect(),
+            None => reported.to_vec(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_failed_attempt(
+    engine: &mut Engine<'_>,
+    project: &Project,
+    run_id: &str,
+    task: &Task,
+    session_id: &str,
+    reason: &str,
+    details: &str,
+    workspace: &Workspace,
+    retry_base: chrono::Duration,
+) -> EngineResult<Iteration> {
+    let attempts_before = engine.store.task(task.id)?.attempts;
+    let cooldown = retry_cooldown(retry_base, attempts_before + 1);
+    let updated = engine
+        .store
+        .record_failed_attempt(task.id, Some(Utc::now() + cooldown))?;
+    let exhausted = updated.attempts_exhausted();
+    let target = if exhausted {
+        TaskStatus::Failed
+    } else {
+        TaskStatus::Retrying
+    };
+    let note = if exhausted {
+        format!("failed after {} attempts: {reason}", updated.attempts)
+    } else {
+        reason.to_string()
+    };
+    engine.store.transition_task(
+        task.id,
+        target,
+        Some(&note),
+        "agent-runner",
+        Some(run_id),
+        None,
+    )?;
+    let body = if details.trim().is_empty() {
+        reason.to_string()
+    } else {
+        format!("{reason}\n\n{}", excerpt(details, 1_500))
+    };
+    engine.store.add_memory(&NewMemory {
+        project_id: project.id,
+        kind: MemoryKind::Failure,
+        title: format!("{} attempt {} failed", task.key, updated.attempts),
+        body,
+        tags: vec!["attempt".into()],
+        provenance: Provenance {
+            origin: "run".into(),
+            reference: Some(task.key.clone()),
+            session_id: Some(session_id.to_string()),
+            run_id: Some(run_id.to_string()),
+        },
+        task_id: Some(task.id),
+    })?;
+    checkpoint(
+        engine.store,
+        project,
+        run_id,
+        task,
+        session_id,
+        &format!("{} {}: {note}", task.key, target),
+        workspace,
+    )?;
+    event(
+        engine.store,
+        project,
+        run_id,
+        Some(task),
+        Some(session_id),
+        "task.attempt_failed",
+        note.clone(),
+        serde_json::json!({ "attempt": updated.attempts, "exhausted": exhausted }),
+    );
+    (engine.notify)(&Notice::TaskRetry {
+        key: task.key.clone(),
+        reason: note,
+        exhausted,
+    });
+    Ok(Iteration::Attempted)
+}
+
+fn checkpoint(
+    store: &mut Store,
+    project: &Project,
+    run_id: &str,
+    task: &Task,
+    session_id: &str,
+    summary: &str,
+    workspace: &Workspace,
+) -> EngineResult<()> {
+    let status = workspace.git.as_ref().and_then(|git| git.status().ok());
+    store.add_checkpoint(&Checkpoint {
+        id: 0,
+        project_id: project.id,
+        run_id: Some(run_id.to_string()),
+        task_id: Some(task.id),
+        session_id: Some(session_id.to_string()),
+        summary: summary.to_string(),
+        git_head: workspace.git.as_ref().and_then(Git::head),
+        git_dirty: status.as_ref().is_some_and(|s| s.is_dirty()),
+        data: serde_json::json!({ "task": task.key, "baseline_head": workspace.baseline_head }),
+        created_at: Utc::now(),
+    })?;
+    Ok(())
+}
+
+fn release(store: &mut Store, task: &Task, run_id: &str, reason: &str) -> EngineResult<()> {
+    let current = store.task(task.id)?;
+    if current.status.is_active() {
+        store.transition_task(
+            task.id,
+            TaskStatus::Pending,
+            Some(reason),
+            "agent-runner",
+            Some(run_id),
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+fn session_status(outcome: &ExecutionOutcome) -> SessionStatus {
+    match outcome.failure.as_ref().map(|f| f.kind) {
+        None => SessionStatus::Succeeded,
+        Some(FailureKind::Cancelled) => SessionStatus::Cancelled,
+        Some(FailureKind::Timeout) => SessionStatus::TimedOut,
+        Some(_) => SessionStatus::Failed,
+    }
+}
+
+fn session_paths(paths: &AppPaths, run_id: &str, task: &Task, attempt: u32) -> (PathBuf, PathBuf) {
+    let directory = paths.sessions_dir().join(short(run_id));
+    let stem = format!("{}-attempt-{attempt}", task.key);
+    (
+        directory.join(format!("{stem}.log")),
+        directory.join(format!("{stem}.prompt.md")),
+    )
+}
+
+fn run_task(
+    engine: &mut Engine<'_>,
+    project: &Project,
+    run: &Run,
+    task: &Task,
+    options: &DriveOptions,
+    cancel: &CancelFlag,
+    supervisor: Option<&Supervisor>,
+) -> EngineResult<Iteration> {
+    let run_id = run.id.as_str();
+    let root = Path::new(&project.root_path);
+    if !root.is_dir() {
+        return Ok(Iteration::Fatal(
+            RunStatus::Failed,
+            ExitReason::Error,
+            format!("project directory {} is missing", project.root_path),
+        ));
+    }
+    let executor = match (engine.executors)(&run.provider) {
+        Ok(executor) => executor,
+        Err(message) => {
+            return Ok(Iteration::Fatal(
+                RunStatus::Failed,
+                ExitReason::ProviderUnavailable,
+                message,
+            ));
+        }
+    };
+    let (config, _) = ProjectConfig::load(root)?;
+    let gates: Vec<VerificationCommand> =
+        match verification::trusted_commands(engine.store, project) {
+            Ok(gates) => gates,
+            Err(EngineError::PermissionRequired(message)) => {
+                return Ok(Iteration::Fatal(
+                    RunStatus::Failed,
+                    ExitReason::PermissionRequired,
+                    message,
+                ));
+            }
+            Err(error) => return Err(error),
+        };
+    let ttl = chrono::Duration::minutes(i64::from(run.budget.session_timeout_minutes) + 10);
+    if !engine
+        .store
+        .acquire_lease(task.id, run_id, Utc::now() + ttl, Some(run_id))?
+    {
+        return Ok(Iteration::Skipped);
+    }
+    if let Some(supervisor) = supervisor {
+        supervisor.track_lease(task.id, ttl);
+    }
+    let workspace = Workspace::snapshot(root);
+    let task = engine.store.task(task.id)?;
+    let attempt = task.attempts + 1;
+    let packet =
+        context::build_packet(engine.store, project, &task, options.context_budget_tokens)?;
+    let prompt = build_task_prompt(&PromptInputs {
+        project,
+        task: &task,
+        packet: &packet,
+        gates: &gates,
+        workflow_instructions: options.workflow_instructions.as_deref(),
+        allow_commits: false,
+        attempt,
+    });
+    let (log_path, prompt_path) = session_paths(engine.paths, run_id, &task, attempt);
+    if let Some(parent) = prompt_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&prompt_path, &prompt)?;
+    let session = engine.store.create_session(&NewSession {
+        project_id: project.id,
+        run_id: Some(run_id.to_string()),
+        task_id: Some(task.id),
+        provider: executor.id().to_string(),
+        model: None,
+        origin: SessionOrigin::AgentRunner,
+        objective: Some(format!("{} {}", task.key, task.title)),
+        attempt,
+        log_path: Some(log_path.to_string_lossy().to_string()),
+        native_session_id: None,
+    })?;
+    event(
+        engine.store,
+        project,
+        run_id,
+        Some(&task),
+        Some(&session.id),
+        "task.started",
+        format!(
+            "{} attempt {attempt} with {}",
+            task.key,
+            executor.display_name()
+        ),
+        serde_json::json!({ "context_tokens": packet.total_tokens, "context_sections": packet.sections.iter().map(|s| &s.title).collect::<Vec<_>>(), "omitted": packet.omitted }),
+    );
+    (engine.notify)(&Notice::TaskStarted {
+        key: task.key.clone(),
+        title: task.title.clone(),
+        attempt,
+        provider: executor.id().to_string(),
+    });
+
+    let request = ExecutionRequest {
+        cwd: root.to_path_buf(),
+        prompt,
+        model: None,
+        resume_session: None,
+        timeout: Duration::from_secs(u64::from(run.budget.session_timeout_minutes.max(1)) * 60),
+        prompt_file: Some(prompt_path.clone()),
+    };
+    let outcome = {
+        let store = &mut *engine.store;
+        let notify = &mut *engine.notify;
+        let session_id = session.id.clone();
+        let mut on_event = |provider_event: &ProviderEvent| {
+            let (kind, message) = match provider_event {
+                ProviderEvent::SessionStarted {
+                    native_session_id, ..
+                } => (
+                    "agent.session",
+                    format!("provider session {native_session_id}"),
+                ),
+                ProviderEvent::CommandExecuted { command, .. } => {
+                    ("agent.command", command.chars().take(300).collect())
+                }
+                ProviderEvent::FileChanged { path } => ("agent.file_changed", path.clone()),
+                ProviderEvent::RateLimit {
+                    status, limit_type, ..
+                } if status != "allowed" => (
+                    "agent.rate_limit",
+                    format!("{} limit {status}", limit_type.clone().unwrap_or_default()),
+                ),
+                ProviderEvent::Error { message } => {
+                    ("agent.error", message.chars().take(300).collect())
+                }
+                ProviderEvent::Message { text } => {
+                    let first = text
+                        .lines()
+                        .find(|line| !line.trim().is_empty())
+                        .unwrap_or_default();
+                    notify(&Notice::Agent {
+                        summary: first.chars().take(160).collect(),
+                    });
+                    return;
+                }
+                _ => return,
+            };
+            let _ = store.add_event(&NewEvent {
+                project_id: Some(project.id),
+                run_id: Some(run_id.to_string()),
+                session_id: Some(session_id.clone()),
+                task_id: Some(task.id),
+                kind: kind.to_string(),
+                message,
+                payload: serde_json::to_value(provider_event).unwrap_or_default(),
+            });
+        };
+        executor.execute(&request, Some(&log_path), cancel, &mut on_event, &mut || {})
+    };
+
+    let changed = workspace.changed_files(&outcome.files_touched);
+    let report = parse_report(outcome.final_message.as_deref());
+    engine.store.finish_session(
+        &session.id,
+        &SessionOutcome {
+            status: Some(session_status(&outcome)),
+            exit_reason: outcome
+                .failure
+                .as_ref()
+                .map(|f| format!("{}: {}", f.kind.as_str(), f.message)),
+            native_session_id: outcome.native_session_id.clone(),
+            model: outcome.model.clone(),
+            usage: outcome.usage.clone(),
+            files_changed: changed.clone(),
+            summary: report.summary.clone(),
+        },
+    )?;
+
+    if let Some(failure) = outcome.failure.clone() {
+        return match failure.kind {
+            FailureKind::Cancelled => {
+                release(engine.store, &task, run_id, "run stopped during execution")?;
+                Ok(Iteration::Stop)
+            }
+            kind if kind.is_transient() => {
+                release(
+                    engine.store,
+                    &task,
+                    run_id,
+                    &format!("provider unavailable: {}", failure.message),
+                )?;
+                checkpoint(
+                    engine.store,
+                    project,
+                    run_id,
+                    &task,
+                    &session.id,
+                    &format!("{} paused: {}", task.key, failure.message),
+                    &workspace,
+                )?;
+                Ok(Iteration::Transient(failure))
+            }
+            FailureKind::Authentication | FailureKind::NotInstalled | FailureKind::Unsupported => {
+                release(engine.store, &task, run_id, &failure.message)?;
+                let reason = if failure.kind == FailureKind::Authentication {
+                    ExitReason::AuthenticationRequired
+                } else {
+                    ExitReason::ProviderUnavailable
+                };
+                Ok(Iteration::Fatal(
+                    RunStatus::Failed,
+                    reason,
+                    format!("{}: {}", executor.display_name(), failure.message),
+                ))
+            }
+            _ => {
+                let details = std::fs::read_to_string(&log_path)
+                    .map(|log| excerpt(&log, 1_500))
+                    .unwrap_or_default();
+                record_failed_attempt(
+                    engine,
+                    project,
+                    run_id,
+                    &task,
+                    &session.id,
+                    &format!("{}: {}", failure.kind.as_str(), failure.message),
+                    &details,
+                    &workspace,
+                    options.retry_base,
+                )
+            }
+        };
+    }
+
+    match report.status {
+        ReportedStatus::Blocked => {
+            let reason = report
+                .blocker
+                .clone()
+                .or(report.summary.clone())
+                .unwrap_or_else(|| "agent reported a blocker".into());
+            engine.store.transition_task(
+                task.id,
+                TaskStatus::Blocked,
+                Some(&reason),
+                "agent",
+                Some(run_id),
+                None,
+            )?;
+            engine.store.add_memory(&NewMemory {
+                project_id: project.id,
+                kind: MemoryKind::Episodic,
+                title: format!("{} blocked", task.key),
+                body: reason.clone(),
+                tags: vec!["blocker".into()],
+                provenance: Provenance {
+                    origin: "agent_report".into(),
+                    reference: Some(task.key.clone()),
+                    session_id: Some(session.id.clone()),
+                    run_id: Some(run_id.to_string()),
+                },
+                task_id: Some(task.id),
+            })?;
+            checkpoint(
+                engine.store,
+                project,
+                run_id,
+                &task,
+                &session.id,
+                &format!("{} blocked: {reason}", task.key),
+                &workspace,
+            )?;
+            (engine.notify)(&Notice::TaskBlocked {
+                key: task.key.clone(),
+                reason,
+            });
+            return Ok(Iteration::Attempted);
+        }
+        ReportedStatus::Failed => {
+            let reason = report
+                .summary
+                .clone()
+                .unwrap_or_else(|| "agent reported that it could not finish".into());
+            return record_failed_attempt(
+                engine,
+                project,
+                run_id,
+                &task,
+                &session.id,
+                &format!("agent reported failure: {reason}"),
+                "",
+                &workspace,
+                options.retry_base,
+            );
+        }
+        ReportedStatus::Completed | ReportedStatus::Unknown => {}
+    }
+
+    if report.status == ReportedStatus::Unknown && changed.is_empty() && gates.is_empty() {
+        return record_failed_attempt(
+            engine,
+            project,
+            run_id,
+            &task,
+            &session.id,
+            "the agent did not report completion and no repository changes were observed",
+            "",
+            &workspace,
+            options.retry_base,
+        );
+    }
+    if config.execution.require_changes && changed.is_empty() {
+        return record_failed_attempt(
+            engine,
+            project,
+            run_id,
+            &task,
+            &session.id,
+            "no repository changes were observed",
+            "",
+            &workspace,
+            options.retry_base,
+        );
+    }
+
+    engine.store.transition_task(
+        task.id,
+        TaskStatus::Verifying,
+        Some("running verification gates"),
+        "agent-runner",
+        Some(run_id),
+        None,
+    )?;
+    let notify = &mut *engine.notify;
+    let verification = verification::run_gates(
+        engine.store,
+        project,
+        &gates,
+        &VerificationContext {
+            task_id: Some(task.id),
+            run_id: Some(run_id),
+            session_id: Some(&session.id),
+        },
+        cancel,
+        |gate| {
+            notify(&Notice::Gate {
+                name: gate.name.clone(),
+                passed: gate.passed,
+                duration_ms: gate.duration_ms,
+            })
+        },
+    )?;
+    if cancel.is_cancelled() {
+        release(
+            engine.store,
+            &task,
+            run_id,
+            "run stopped during verification",
+        )?;
+        return Ok(Iteration::Stop);
+    }
+    if !verification.passed {
+        let details = verification
+            .failures()
+            .iter()
+            .map(|gate| format!("$ {}\n{}", gate.command, gate.output_excerpt))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        return record_failed_attempt(
+            engine,
+            project,
+            run_id,
+            &task,
+            &session.id,
+            &format!("verification failed: {}", verification.summary()),
+            &details,
+            &workspace,
+            options.retry_base,
+        );
+    }
+
+    let source = if gates.is_empty() {
+        CompletionSource::AgentReported
+    } else {
+        CompletionSource::Verified
+    };
+    let summary = report
+        .summary
+        .clone()
+        .unwrap_or_else(|| format!("{} completed", task.title));
+    engine.store.transition_task(
+        task.id,
+        TaskStatus::Completed,
+        Some(&summary),
+        "agent-runner",
+        Some(run_id),
+        Some(source),
+    )?;
+    let mut body = summary.clone();
+    if !changed.is_empty() {
+        body.push_str(&format!(
+            "\nFiles: {}",
+            changed
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    body.push_str(&format!("\nVerification: {}", verification.summary()));
+    engine.store.add_memory(&NewMemory {
+        project_id: project.id,
+        kind: MemoryKind::Episodic,
+        title: format!("{} completed: {}", task.key, task.title),
+        body,
+        tags: vec!["completed".into()],
+        provenance: Provenance {
+            origin: "run".into(),
+            reference: Some(task.key.clone()),
+            session_id: Some(session.id.clone()),
+            run_id: Some(run_id.to_string()),
+        },
+        task_id: Some(task.id),
+    })?;
+    for title in &report.follow_up {
+        let hash = normalized_hash(title);
+        if engine
+            .store
+            .requirement_by_hash(project.id, &hash)?
+            .is_none()
+        {
+            engine.store.create_requirement(
+                project.id,
+                &NewRequirement {
+                    title: title.clone(),
+                    body: Some(format!(
+                        "Proposed by the agent while completing {}",
+                        task.key
+                    )),
+                    feature_id: task.feature_id,
+                    source_ref: Some(format!("session:{}", session.id)),
+                    content_hash: hash,
+                },
+            )?;
+        }
+    }
+    if config.execution.commit_after_task
+        && let Some(git) = &workspace.git
+        && !changed.is_empty()
+    {
+        let message = format!(
+            "{}: {}\n\nTask: {}",
+            commit_prefix(task.kind),
+            task.title.to_lowercase(),
+            task.key
+        );
+        match git.commit_all(&message, &changed) {
+            Ok(Some(sha)) => event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "git.commit",
+                format!("committed {}", &sha[..sha.len().min(10)]),
+                serde_json::json!({ "sha": sha, "files": changed }),
+            ),
+            Ok(None) => {}
+            Err(error) => event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "git.commit_failed",
+                error.to_string(),
+                serde_json::Value::Null,
+            ),
+        }
+    }
+    checkpoint(
+        engine.store,
+        project,
+        run_id,
+        &task,
+        &session.id,
+        &format!("{} completed ({}): {summary}", task.key, source),
+        &workspace,
+    )?;
+    event(
+        engine.store,
+        project,
+        run_id,
+        Some(&task),
+        Some(&session.id),
+        "task.completed",
+        summary.clone(),
+        serde_json::json!({ "source": source, "files": changed, "verification": verification.summary() }),
+    );
+    (engine.notify)(&Notice::TaskCompleted {
+        key: task.key.clone(),
+        source,
+        summary: report.summary,
+    });
+    Ok(Iteration::Completed)
+}
+
+#[cfg(test)]
+mod tests;

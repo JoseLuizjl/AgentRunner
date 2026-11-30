@@ -47,6 +47,7 @@ string_enum! {
 string_enum! {
     pub enum CompletionSource {
         Verified => "verified",
+        AgentReported => "agent_reported",
         Manual => "manual",
         Imported => "imported",
     }
