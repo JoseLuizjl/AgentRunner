@@ -577,6 +577,17 @@ impl Store {
         )?)
     }
 
+    pub fn checkpoint(&self, project_id: i64, id: i64) -> StoreResult<Option<Checkpoint>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT * FROM checkpoints WHERE id = ?1 AND project_id = ?2",
+                params![id, project_id],
+                checkpoint_from_row,
+            )
+            .optional()?)
+    }
+
     pub fn checkpoints(
         &self,
         project_id: i64,
