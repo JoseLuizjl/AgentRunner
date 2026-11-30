@@ -45,8 +45,18 @@ impl Adapter for ClaudeCode {
     }
 
     fn invocation(&self, request: &ExecutionRequest, config: &ProviderConfig) -> Invocation {
-        let mut args: Vec<String> = vec![
-            "-p".into(),
+        let mut args: Vec<String> = vec!["-p".into()];
+        if !request.allowed_commands.is_empty() {
+            args.push("--allowedTools".into());
+            for command in &request.allowed_commands {
+                let command = command.trim();
+                for tool in ["Bash", "PowerShell"] {
+                    args.push(format!("{tool}({command})"));
+                    args.push(format!("{tool}({command}:*)"));
+                }
+            }
+        }
+        args.extend([
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
@@ -55,7 +65,7 @@ impl Adapter for ClaudeCode {
                 .permission_mode
                 .clone()
                 .unwrap_or_else(|| "acceptEdits".into()),
-        ];
+        ]);
         if let Some(model) = request.model.as_ref().or(config.model.as_ref()) {
             args.push("--model".into());
             args.push(model.clone());
@@ -460,6 +470,7 @@ mod tests {
             resume_session: Some("abc".into()),
             timeout: Duration::from_secs(60),
             prompt_file: None,
+            allowed_commands: Vec::new(),
         };
         let invocation = ClaudeCode.invocation(&request, &ProviderConfig::default());
         assert_eq!(invocation.stdin.as_deref(), Some("do it"));
