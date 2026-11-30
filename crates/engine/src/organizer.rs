@@ -55,6 +55,7 @@ pub struct NextTask {
     pub ready_count: usize,
     pub waiting_count: usize,
     pub blocked_count: usize,
+    pub failed_count: usize,
     pub next_wake: Option<DateTime<Utc>>,
 }
 
@@ -191,6 +192,7 @@ pub fn next_task(store: &Store, project: &Project, scope: &RunScope) -> EngineRe
     let mut ready_count = 0;
     let mut waiting_count = 0;
     let mut blocked_count = 0;
+    let mut failed_count = 0;
     for task in snapshot
         .tasks
         .iter()
@@ -205,6 +207,9 @@ pub fn next_task(store: &Store, project: &Project, scope: &RunScope) -> EngineRe
             Readiness::NotSchedulable {
                 status: TaskStatus::Blocked,
             } => blocked_count += 1,
+            Readiness::NotSchedulable {
+                status: TaskStatus::Failed,
+            } => failed_count += 1,
             Readiness::NotSchedulable { .. } => {}
         }
     }
@@ -222,6 +227,9 @@ pub fn next_task(store: &Store, project: &Project, scope: &RunScope) -> EngineRe
             "no task is ready; remaining work waits on dependencies, retries or leases".to_string()
         }
         None if blocked_count > 0 => "no task is ready; remaining work is blocked".to_string(),
+        None if failed_count > 0 => {
+            "no task is ready; remaining tasks failed and need attention".to_string()
+        }
         None => "no open tasks in scope".to_string(),
     };
     Ok(NextTask {
@@ -231,6 +239,7 @@ pub fn next_task(store: &Store, project: &Project, scope: &RunScope) -> EngineRe
         ready_count,
         waiting_count,
         blocked_count,
+        failed_count,
     })
 }
 

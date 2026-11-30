@@ -299,6 +299,41 @@ impl Store {
         self.run(id)
     }
 
+    pub fn set_run_wait_info(
+        &mut self,
+        id: &str,
+        resume_at: Option<DateTime<Utc>>,
+        reason: Option<&str>,
+    ) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE runs SET resume_at = ?2, wait_reason = ?3 WHERE id = ?1",
+            params![id, resume_at.map(format_timestamp), reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_run_provider(&mut self, id: &str, provider: &str) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE runs SET provider = ?2 WHERE id = ?1",
+            params![id, provider],
+        )?;
+        Ok(())
+    }
+
+    pub fn due_runs(&self, now: DateTime<Utc>, include_interrupted: bool) -> StoreResult<Vec<Run>> {
+        let mut statement = self.conn().prepare(
+            "SELECT * FROM runs WHERE stop_requested = 0 AND (status = 'queued'
+                OR (status = 'waiting' AND (resume_at IS NULL OR resume_at <= ?1))
+                OR (?2 AND status = 'interrupted'))
+             ORDER BY created_at",
+        )?;
+        let rows = statement.query_map(
+            params![format_timestamp(now), include_interrupted],
+            run_from_row,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn request_run_stop(&mut self, id: &str) -> StoreResult<Run> {
         let run = self.run(id)?;
         if run.status.is_finished() {

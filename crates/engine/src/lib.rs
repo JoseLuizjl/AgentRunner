@@ -1,7 +1,10 @@
 pub mod bootstrap;
+pub mod context;
 pub mod export;
 pub mod organizer;
 pub mod registry;
+pub mod report;
+pub mod run;
 pub mod verification;
 
 use agent_runner_store::StoreError;
