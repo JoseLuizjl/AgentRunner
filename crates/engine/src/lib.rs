@@ -6,6 +6,7 @@ pub mod registry;
 pub mod report;
 pub mod run;
 pub mod verification;
+pub mod workflows;
 
 use agent_runner_store::StoreError;
 use thiserror::Error;

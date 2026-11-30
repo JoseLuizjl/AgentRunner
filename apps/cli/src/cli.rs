@@ -94,6 +94,67 @@ pub enum Command {
         )]
         dir: Option<PathBuf>,
     },
+    #[command(about = "Start an autonomous run over the project's actionable tasks")]
+    Start(StartArgs),
+    #[command(about = "Show runs, current work and progress")]
+    Status {
+        #[arg(long, help = "Every registered project")]
+        all: bool,
+        #[arg(long, help = "One line per project")]
+        compact: bool,
+    },
+    #[command(about = "Stop a run after cancelling the current agent session")]
+    Stop { run: Option<String> },
+    #[command(about = "Pause a run after the current task finishes")]
+    Pause { run: Option<String> },
+    #[command(about = "Resume a paused, waiting or interrupted run")]
+    Resume {
+        run: Option<String>,
+        #[arg(long)]
+        detach: bool,
+    },
+    #[command(about = "Inspect runs")]
+    Run {
+        #[command(subcommand)]
+        command: RunCommand,
+    },
+    #[command(about = "Inspect coding agent providers")]
+    Provider {
+        #[command(subcommand)]
+        command: ProviderCommand,
+    },
+    #[command(about = "Inspect agent sessions")]
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
+    #[command(about = "Implement a feature as a single tracked task")]
+    Build(ModeArgs),
+    #[command(about = "Fix a bug: reproduce, find the root cause, add a regression test")]
+    Fix(ModeArgs),
+    #[command(about = "Design work: --mode audit, redesign, implement or validate")]
+    Design {
+        #[command(flatten)]
+        args: ModeArgs,
+        #[arg(long, default_value = "implement")]
+        mode: String,
+    },
+    #[command(about = "Improve an area with focused, measurable changes")]
+    Improve(ModeArgs),
+    #[command(about = "Small refinements without changing behavior")]
+    Polish(ModeArgs),
+    #[command(about = "Behavior-preserving refactoring")]
+    Refactor(ModeArgs),
+    #[command(about = "Measured performance work")]
+    Optimize(ModeArgs),
+    #[command(about = "Add or strengthen tests")]
+    Test(ModeArgs),
+    #[command(about = "Review code without changing it and propose follow-up tasks")]
+    Review(ModeArgs),
+    #[command(about = "Audit a concern without changing code and propose follow-up tasks")]
+    Audit(ModeArgs),
+    #[command(about = "Research a question and record conclusions")]
+    Research(ModeArgs),
     #[command(about = "Generate shell completion scripts")]
     Completions {
         #[arg(value_enum)]
@@ -387,4 +448,112 @@ pub enum PromptCommand {
     },
     #[command(about = "Compare two versions of a prompt")]
     Diff { name: String, from: i64, to: i64 },
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct ExecutionArgs {
+    #[arg(
+        long,
+        help = "Agent provider (claude, codex or a configured command provider)"
+    )]
+    pub provider: Option<String>,
+    #[arg(long, help = "Run in the background and return immediately")]
+    pub detach: bool,
+    #[arg(long, help = "Minutes before a single agent session is stopped")]
+    pub session_timeout: Option<u32>,
+    #[arg(
+        long,
+        help = "Do not wait in the foreground for usage limits; park the run for the daemon instead"
+    )]
+    pub no_wait: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct StartArgs {
+    #[command(flatten)]
+    pub execution: ExecutionArgs,
+    #[arg(
+        long = "task",
+        short = 't',
+        help = "Restrict the run to these task keys; repeatable"
+    )]
+    pub tasks: Vec<String>,
+    #[arg(long)]
+    pub milestone: Option<String>,
+    #[arg(
+        long = "label",
+        help = "Restrict the run to tasks with this label; repeatable"
+    )]
+    pub labels: Vec<String>,
+    #[arg(long, help = "Maximum agent sessions for this run")]
+    pub max_iterations: Option<u32>,
+    #[arg(long, help = "Stop after this many completed tasks")]
+    pub max_tasks: Option<u32>,
+    #[arg(long, help = "Stop after this many minutes")]
+    pub max_minutes: Option<u32>,
+    #[arg(
+        long,
+        help = "Allow switching to configured fallback providers when this one is limited"
+    )]
+    pub fallback: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ModeArgs {
+    #[arg(help = "What you want done, in plain language")]
+    pub request: String,
+    #[command(flatten)]
+    pub execution: ExecutionArgs,
+    #[arg(long, default_value = "high")]
+    pub priority: String,
+    #[arg(long, help = "Only create the task; do not start an agent")]
+    pub no_run: bool,
+    #[arg(
+        long = "accept",
+        short = 'a',
+        help = "Acceptance criterion; repeatable"
+    )]
+    pub acceptance: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RunCommand {
+    #[command(about = "List runs")]
+    List {
+        #[arg(long, help = "Include runs from every project")]
+        all: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    #[command(about = "Show a run and its recent events")]
+    Show { id: String },
+    #[command(hide = true)]
+    Execute { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderCommand {
+    #[command(about = "List providers with installation, authentication and capability status")]
+    List,
+    #[command(about = "Check one provider in detail")]
+    Doctor { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionCommand {
+    #[command(about = "List agent sessions")]
+    List {
+        #[arg(long, help = "Include sessions from every project")]
+        all: bool,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    #[command(about = "Show a session with usage, changes and outcome")]
+    Show { id: String },
+    #[command(about = "Print the recorded output of a session")]
+    Log {
+        id: String,
+        #[arg(long, help = "Only the last N lines")]
+        tail: Option<usize>,
+    },
 }
