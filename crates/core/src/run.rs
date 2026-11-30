@@ -1,0 +1,219 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::string_enum;
+
+string_enum! {
+    pub enum RunStatus {
+        Queued => "queued",
+        Running => "running",
+        Waiting => "waiting",
+        Paused => "paused",
+        Interrupted => "interrupted",
+        Completed => "completed",
+        Stopped => "stopped",
+        Failed => "failed",
+    }
+}
+
+string_enum! {
+    pub enum ExitReason {
+        ScopeComplete => "scope_complete",
+        NoActionableTasks => "no_actionable_tasks",
+        BudgetExhausted => "budget_exhausted",
+        NoProgress => "no_progress",
+        StopRequested => "stop_requested",
+        PauseRequested => "pause_requested",
+        ProviderUnavailable => "provider_unavailable",
+        UsageLimit => "usage_limit",
+        AuthenticationRequired => "authentication_required",
+        Crashed => "crashed",
+        Error => "error",
+    }
+}
+
+string_enum! {
+    pub enum SessionStatus {
+        Running => "running",
+        Succeeded => "succeeded",
+        Failed => "failed",
+        Cancelled => "cancelled",
+        TimedOut => "timed_out",
+        Interrupted => "interrupted",
+    }
+}
+
+string_enum! {
+    pub enum SessionOrigin {
+        AgentRunner => "agent_runner",
+        Hook => "hook",
+        Manual => "manual",
+    }
+}
+
+impl RunStatus {
+    pub fn is_finished(self) -> bool {
+        matches!(
+            self,
+            RunStatus::Completed | RunStatus::Stopped | RunStatus::Failed
+        )
+    }
+
+    pub fn is_resumable(self) -> bool {
+        matches!(
+            self,
+            RunStatus::Waiting | RunStatus::Paused | RunStatus::Interrupted | RunStatus::Queued
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunBudget {
+    pub max_iterations: Option<u32>,
+    pub max_tasks: Option<u32>,
+    pub max_minutes: Option<u32>,
+    pub max_consecutive_no_progress: u32,
+    pub session_timeout_minutes: u32,
+}
+
+impl Default for RunBudget {
+    fn default() -> Self {
+        RunBudget {
+            max_iterations: Some(50),
+            max_tasks: None,
+            max_minutes: None,
+            max_consecutive_no_progress: 3,
+            session_timeout_minutes: 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RunScope {
+    pub task_keys: Vec<String>,
+    pub milestone_key: Option<String>,
+    pub labels: Vec<String>,
+}
+
+impl RunScope {
+    pub fn is_unrestricted(&self) -> bool {
+        self.task_keys.is_empty() && self.milestone_key.is_none() && self.labels.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub id: String,
+    pub project_id: i64,
+    pub provider: String,
+    pub status: RunStatus,
+    pub workflow: String,
+    pub scope: RunScope,
+    pub budget: RunBudget,
+    pub allow_provider_fallback: bool,
+    pub iterations: u32,
+    pub tasks_completed: u32,
+    pub consecutive_no_progress: u32,
+    pub owner_pid: Option<u32>,
+    pub heartbeat_at: Option<DateTime<Utc>>,
+    pub resume_at: Option<DateTime<Utc>>,
+    pub wait_reason: Option<String>,
+    pub stop_requested: bool,
+    pub pause_requested: bool,
+    pub exit_reason: Option<ExitReason>,
+    pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: String,
+    pub project_id: i64,
+    pub run_id: Option<String>,
+    pub task_id: Option<i64>,
+    pub provider: String,
+    pub model: Option<String>,
+    pub native_session_id: Option<String>,
+    pub origin: SessionOrigin,
+    pub objective: Option<String>,
+    pub status: SessionStatus,
+    pub exit_reason: Option<String>,
+    pub attempt: u32,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub usage: Usage,
+    pub log_path: Option<String>,
+    pub files_changed: Vec<String>,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Usage {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub source: UsageSource,
+}
+
+string_enum! {
+    pub enum UsageSource {
+        ProviderReported => "provider_reported",
+        Estimated => "estimated",
+        Unavailable => "unavailable",
+    }
+}
+
+#[allow(clippy::derivable_impls)]
+impl Default for UsageSource {
+    fn default() -> Self {
+        UsageSource::Unavailable
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verification {
+    pub id: i64,
+    pub project_id: i64,
+    pub task_id: Option<i64>,
+    pub run_id: Option<String>,
+    pub session_id: Option<String>,
+    pub gate: String,
+    pub command: String,
+    pub exit_code: Option<i32>,
+    pub passed: bool,
+    pub output_excerpt: String,
+    pub duration_ms: u64,
+    pub revision: Option<String>,
+    pub environment: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub id: i64,
+    pub project_id: i64,
+    pub run_id: Option<String>,
+    pub task_id: Option<i64>,
+    pub session_id: Option<String>,
+    pub summary: String,
+    pub git_head: Option<String>,
+    pub git_dirty: bool,
+    pub data: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub id: i64,
+    pub project_id: Option<i64>,
+    pub run_id: Option<String>,
+    pub session_id: Option<String>,
+    pub task_id: Option<i64>,
+    pub kind: String,
+    pub message: String,
+    pub payload: serde_json::Value,
+    pub created_at: DateTime<Utc>,
+}
