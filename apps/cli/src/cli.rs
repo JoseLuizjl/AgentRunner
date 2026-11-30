@@ -128,6 +128,11 @@ pub enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
+    #[command(about = "Manage the background daemon that resumes waiting runs")]
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
     #[command(about = "Implement a feature as a single tracked task")]
     Build(ModeArgs),
     #[command(about = "Fix a bug: reproduce, find the root cause, add a regression test")]
@@ -496,6 +501,12 @@ pub struct StartArgs {
         help = "Allow switching to configured fallback providers when this one is limited"
     )]
     pub fallback: bool,
+    #[arg(
+        long,
+        conflicts_with = "detach",
+        help = "Queue the run for the daemon instead of starting it now"
+    )]
+    pub queue: bool,
 }
 
 #[derive(Debug, Args)]
@@ -555,5 +566,30 @@ pub enum SessionCommand {
         id: String,
         #[arg(long, help = "Only the last N lines")]
         tail: Option<usize>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    #[command(about = "Run the daemon in the foreground")]
+    Run {
+        #[arg(long, help = "Perform a single maintenance pass and exit")]
+        once: bool,
+    },
+    #[command(about = "Start the daemon in the background")]
+    Start,
+    #[command(about = "Stop the background daemon")]
+    Stop,
+    #[command(about = "Show whether the daemon is running")]
+    Status,
+    #[command(about = "Start the daemon automatically at login (preview without --yes)")]
+    Install {
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(about = "Remove automatic startup (preview without --yes)")]
+    Uninstall {
+        #[arg(long)]
+        yes: bool,
     },
 }

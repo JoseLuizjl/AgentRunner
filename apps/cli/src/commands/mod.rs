@@ -1,3 +1,4 @@
+pub mod daemon;
 mod data;
 mod doctor;
 mod export;
@@ -47,6 +48,7 @@ pub fn dispatch(app: &mut App, command: Command) -> CliResult {
         Command::Run { command } => run::run_command(app, command),
         Command::Provider { command } => provider::run(app, command),
         Command::Session { command } => session::run(app, command),
+        Command::Daemon { command } => daemon::run_command(app, command),
         Command::Build(args) => run::mode(app, Mode::Build, args, None),
         Command::Fix(args) => run::mode(app, Mode::Fix, args, None),
         Command::Design { args, mode } => run::mode(app, Mode::Design, args, Some(mode)),
