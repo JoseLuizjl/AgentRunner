@@ -10,6 +10,7 @@ dependencies = [
  "agent-runner-core",
  "agent-runner-engine",
  "agent-runner-process",
+ "agent-runner-providers",
  "agent-runner-store",
  "assert_cmd",
  "chrono",
@@ -94,6 +95,7 @@ version = "0.1.0"
 dependencies = [
  "tempfile",
  "thiserror",
+ "windows-sys",
 ]
 
 [[package]]
