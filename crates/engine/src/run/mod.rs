@@ -822,6 +822,7 @@ fn record_failed_attempt(
     Ok(Iteration::Attempted)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn checkpoint(
     store: &mut Store,
     project: &Project,
