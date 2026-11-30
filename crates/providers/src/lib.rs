@@ -345,6 +345,7 @@ mod tests {
             timeout: Duration::from_secs(30),
             prompt_file: None,
             allowed_commands: Vec::new(),
+            read_only: false,
         };
         let outcome = agent.execute(
             &request,

@@ -1,0 +1,282 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use agent_runner_core::{SessionOrigin, SessionStatus};
+use agent_runner_engine::spec::{self, Change, ImportPlan, ParsedSpec};
+use agent_runner_process::CancelFlag;
+use agent_runner_providers::{AgentExecutor, ExecutionRequest};
+use agent_runner_store::{NewSession, SessionOutcome};
+use serde_json::json;
+
+use crate::app::App;
+use crate::error::{CliError, CliResult};
+use crate::output::Style;
+
+const MAX_PROMPT_CHARS: usize = 400_000;
+
+fn render(plan: &ImportPlan, applied: bool, style: &Style) -> String {
+    let mark = |change: Change| {
+        if change == Change::New {
+            style.green("+")
+        } else {
+            style.dim("=")
+        }
+    };
+    let mut lines = vec![format!(
+        "{} {}",
+        style.bold("Plan from"),
+        plan.sources.join(", ")
+    )];
+    if !plan.milestones.is_empty() {
+        lines.push(format!("\n{}", style.bold("Milestones")));
+        for (milestone, change) in &plan.milestones {
+            lines.push(format!("  {} {}", mark(*change), milestone.title));
+        }
+    }
+    let titles: std::collections::HashMap<&str, &str> = plan
+        .tasks
+        .iter()
+        .map(|t| (t.task.local_id.as_str(), t.task.title.as_str()))
+        .collect();
+    if !plan.tasks.is_empty() {
+        let new = plan
+            .tasks
+            .iter()
+            .filter(|t| t.change == Change::New)
+            .count();
+        lines.push(format!(
+            "\n{} {}",
+            style.bold("Tasks"),
+            style.dim(&format!(
+                "({new} new, {} already imported)",
+                plan.tasks.len() - new
+            ))
+        ));
+        for planned in &plan.tasks {
+            let task = &planned.task;
+            let mut line = format!("  {} {}", mark(planned.change), task.title);
+            if task.priority != agent_runner_core::Priority::Medium {
+                line.push_str(&style.dim(&format!(" [{}]", task.priority)));
+            }
+            if task.completed {
+                line.push_str(&style.dim(" (already done)"));
+            }
+            if let Some(key) = &planned.existing_key {
+                line.push_str(&style.dim(&format!(" = {key}")));
+            }
+            if !task.depends_on.is_empty() {
+                let names: Vec<&str> = task
+                    .depends_on
+                    .iter()
+                    .map(|d| titles.get(d.as_str()).copied().unwrap_or(d.as_str()))
+                    .collect();
+                line.push_str(&style.dim(&format!(" ← {}", names.join(", "))));
+            }
+            if !task.acceptance_criteria.is_empty() {
+                line.push_str(
+                    &style.dim(&format!(" · {} criteria", task.acceptance_criteria.len())),
+                );
+            }
+            line.push_str(&style.dim(&format!("  {}", task.source_ref)));
+            lines.push(line);
+        }
+    }
+    let count = |items: &[(spec::SpecItem, Change)]| {
+        items.iter().filter(|(_, c)| *c == Change::New).count()
+    };
+    if !plan.features.is_empty() || !plan.requirements.is_empty() {
+        lines.push(format!(
+            "\n{} {} new · {} {} new (requirements stay proposed until accepted)",
+            style.bold("Features"),
+            count(&plan.features),
+            style.bold("Requirements"),
+            count(&plan.requirements)
+        ));
+    }
+    for warning in &plan.warnings {
+        lines.push(format!("{} {warning}", style.yellow("warn")));
+    }
+    if !applied {
+        let pending = plan.new_count();
+        lines.push(String::new());
+        lines.push(if pending == 0 {
+            "Nothing new to import.".to_string()
+        } else {
+            format!("Preview only. Run again with --apply to create {pending} item(s).")
+        });
+    }
+    lines.join("\n")
+}
+
+fn agent_plan(
+    app: &mut App,
+    provider: &str,
+    sources: &[(String, String)],
+) -> CliResult<ParsedSpec> {
+    let project = app.project()?;
+    let label = sources
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut text = String::new();
+    for (name, body) in sources {
+        text.push_str(&format!("\n\n--- {name} ---\n\n{body}"));
+    }
+    if text.chars().count() > MAX_PROMPT_CHARS {
+        return Err(CliError::invalid(format!(
+            "the specification is larger than {MAX_PROMPT_CHARS} characters; import it in parts or use deterministic import without --agent"
+        )));
+    }
+    let agent = agent_runner_providers::resolve(provider, &app.config)
+        .map_err(|error| CliError::unavailable(error.to_string()))?;
+    let log_path = app
+        .paths
+        .sessions_dir()
+        .join("plans")
+        .join(format!(
+            "{}.log",
+            chrono::Utc::now().format("%Y%m%dT%H%M%S")
+        ))
+        .to_string_lossy()
+        .to_string();
+    let session = app.store()?.create_session(&NewSession {
+        project_id: project.id,
+        run_id: None,
+        task_id: None,
+        provider: agent.id().to_string(),
+        model: None,
+        origin: SessionOrigin::AgentRunner,
+        objective: Some(format!("plan {label}")),
+        attempt: 1,
+        log_path: Some(log_path),
+        native_session_id: None,
+    })?;
+    app.out.progress(&format!(
+        "Asking {} to decompose {label} (read-only)…",
+        agent.display_name()
+    ));
+    let request = ExecutionRequest {
+        cwd: PathBuf::from(&project.root_path),
+        prompt: spec::planning_prompt(&project, &label, &text),
+        model: None,
+        resume_session: None,
+        timeout: Duration::from_secs(30 * 60),
+        prompt_file: None,
+        allowed_commands: Vec::new(),
+        read_only: true,
+    };
+    let log = session.log_path.clone().map(PathBuf::from);
+    let outcome = agent.execute(
+        &request,
+        log.as_deref(),
+        &CancelFlag::new(),
+        &mut |_| {},
+        &mut || {},
+    );
+    app.store()?.finish_session(
+        &session.id,
+        &SessionOutcome {
+            status: Some(if outcome.succeeded {
+                SessionStatus::Succeeded
+            } else {
+                SessionStatus::Failed
+            }),
+            exit_reason: outcome
+                .failure
+                .as_ref()
+                .map(|f| format!("{}: {}", f.kind.as_str(), f.message)),
+            native_session_id: outcome.native_session_id.clone(),
+            model: outcome.model.clone(),
+            usage: outcome.usage.clone(),
+            files_changed: Vec::new(),
+            summary: Some("planning session".into()),
+        },
+    )?;
+    if let Some(failure) = outcome.failure {
+        return Err(CliError::unavailable(format!(
+            "the planning session failed ({}): {}",
+            failure.kind.as_str(),
+            failure.message
+        )));
+    }
+    let message = outcome.final_message.unwrap_or_default();
+    Ok(spec::parse_agent_plan(&message, &label)?)
+}
+
+pub fn run(
+    app: &mut App,
+    import: Option<PathBuf>,
+    prompt: Option<PathBuf>,
+    agent: Option<String>,
+    apply: bool,
+) -> CliResult {
+    let project = app.project()?;
+    let path = match (&import, &prompt) {
+        (Some(path), None) | (None, Some(path)) => path.clone(),
+        (Some(_), Some(_)) => {
+            return Err(CliError::invalid(
+                "use either --import or --prompt, not both",
+            ));
+        }
+        (None, None) => {
+            return Err(CliError::invalid("nothing to plan")
+                .with_hint("pass --import <file-or-directory> or --prompt <file>"));
+        }
+    };
+    let sources = spec::load_sources(&path)?;
+    if sources.is_empty() {
+        return Err(CliError::not_found(format!(
+            "no Markdown or text files found in {}",
+            path.display()
+        )));
+    }
+    if prompt.is_some() {
+        for (name, body) in &sources {
+            let stem = std::path::Path::new(name)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| name.clone());
+            app.store()?.import_prompt(
+                Some(project.id),
+                &stem,
+                "specification",
+                body,
+                Some(name),
+                Some("imported by plan"),
+            )?;
+        }
+    }
+    let parsed = match agent {
+        Some(provider) => agent_plan(app, &provider, &sources)?,
+        None => spec::merge(
+            sources
+                .iter()
+                .map(|(name, body)| spec::parse_markdown(name, body))
+                .collect(),
+        ),
+    };
+    let labels = sources.into_iter().map(|(name, _)| name).collect();
+    let plan = spec::build_plan(app.store()?, &project, labels, parsed)?;
+    if !apply {
+        app.out
+            .emit(&json!({ "applied": false, "plan": plan }), |style| {
+                render(&plan, false, style)
+            });
+        return Ok(());
+    }
+    let report = spec::apply(app.store()?, &project, &plan)?;
+    app.out.emit(&json!({ "applied": true, "plan": plan, "report": report }), |style| {
+        format!(
+            "{}\n\n{} {} task(s), {} milestone(s), {} dependency link(s), {} feature(s), {} proposed requirement(s)",
+            render(&plan, true, style),
+            style.green("Created"),
+            report.tasks_created.len(),
+            report.milestones_created,
+            report.dependencies_created,
+            report.features_created,
+            report.requirements_created
+        )
+    });
+    Ok(())
+}

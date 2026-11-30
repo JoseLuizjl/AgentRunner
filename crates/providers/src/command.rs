@@ -156,6 +156,7 @@ mod tests {
             timeout: Duration::from_secs(5),
             prompt_file: Some("/tmp/p.md".into()),
             allowed_commands: Vec::new(),
+            read_only: false,
         };
         let invocation = agent.invocation(&request, &config);
         assert_eq!(

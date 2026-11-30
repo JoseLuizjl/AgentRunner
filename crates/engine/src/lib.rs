@@ -6,6 +6,7 @@ pub mod organizer;
 pub mod registry;
 pub mod report;
 pub mod run;
+pub mod spec;
 pub mod verification;
 pub mod workflows;
 

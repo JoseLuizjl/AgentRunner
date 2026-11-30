@@ -7,6 +7,7 @@ mod feature;
 mod init;
 mod memory;
 mod milestone;
+mod plan;
 mod project;
 mod prompt;
 mod provider;
@@ -51,6 +52,12 @@ pub fn dispatch(app: &mut App, command: Command) -> CliResult {
         Command::Provider { command } => provider::run(app, command),
         Command::Session { command } => session::run(app, command),
         Command::Daemon { command } => daemon::run_command(app, command),
+        Command::Plan {
+            import,
+            prompt,
+            agent,
+            apply,
+        } => plan::run(app, import, prompt, agent, apply),
         Command::Memory { command } => memory::run(app, command),
         Command::Context { command } => context::run(app, command),
         Command::Build(args) => run::mode(app, Mode::Build, args, None),
