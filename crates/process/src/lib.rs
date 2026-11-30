@@ -388,6 +388,7 @@ pub fn spawn_detached(
     log_file: &Path,
 ) -> Result<u32, ProcessError> {
     let display = program.display().to_string();
+    stop_inheriting_std_handles();
     if let Some(parent) = log_file.parent() {
         std::fs::create_dir_all(parent).map_err(|source| ProcessError::Io {
             program: display.clone(),
@@ -422,6 +423,33 @@ pub fn spawn_detached(
     })?;
     Ok(spawned.id())
 }
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn stop_inheriting_std_handles() {
+    // CreateProcess passes every inheritable handle to the child. A long-lived detached
+    // process would otherwise keep the caller's stdout/stderr pipes open and make tools
+    // that capture this command's output wait for EOF until the daemon exits.
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle has no preconditions; SetHandleInformation only clears a flag
+        // on a handle owned by this process and is skipped for null or invalid handles.
+        unsafe {
+            let handle = GetStdHandle(kind);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn stop_inheriting_std_handles() {}
 
 #[cfg(windows)]
 const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
