@@ -116,3 +116,95 @@ fn plan_imports_directories_and_versions_prompts() {
     let prompts = json_in(&sandbox, &root, &["prompt", "list"]);
     assert_eq!(prompts[0]["name"], "PROMPT");
 }
+
+#[test]
+fn source_identity_does_not_depend_on_the_import_entry_point() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.mkdir("app");
+    sandbox.write("app/package.json", "{}");
+    sandbox.write("app/GUIDE/setup.md", "# Setup\n\n- [ ] Install tooling\n");
+    sandbox.write("app/backend/SPEC.md", "# Spec\n\n- [ ] Shared title\n");
+    sandbox.write("app/frontend/SPEC.md", "# Spec\n\n- [ ] Shared title\n");
+    json_in(&sandbox, &root, &["project", "add", "."]);
+    let direct = json_in(
+        &sandbox,
+        &root,
+        &[
+            "plan",
+            "--import",
+            &path_str(&sandbox.path("app/GUIDE/setup.md")),
+            "--apply",
+        ],
+    );
+    assert_eq!(
+        direct["report"]["tasks_created"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let via_directory = json_in(
+        &sandbox,
+        &root,
+        &[
+            "plan",
+            "--import",
+            &path_str(&sandbox.path("app/GUIDE")),
+            "--apply",
+        ],
+    );
+    assert_eq!(
+        via_directory["report"]["tasks_created"]
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    json_in(
+        &sandbox,
+        &root,
+        &[
+            "plan",
+            "--import",
+            &path_str(&sandbox.path("app/backend/SPEC.md")),
+            "--apply",
+        ],
+    );
+    let second = json_in(
+        &sandbox,
+        &root,
+        &[
+            "plan",
+            "--import",
+            &path_str(&sandbox.path("app/frontend/SPEC.md")),
+            "--apply",
+        ],
+    );
+    assert_eq!(
+        second["report"]["tasks_created"].as_array().map(Vec::len),
+        Some(1)
+    );
+}
+
+#[test]
+fn previewing_a_prompt_does_not_store_it() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.mkdir("app");
+    sandbox.write("app/package.json", "{}");
+    let prompt = sandbox.write("app/PROMPT.md", "# Product\n\n- [ ] Build it\n");
+    json_in(&sandbox, &root, &["project", "add", "."]);
+    json_in(&sandbox, &root, &["plan", "--prompt", &path_str(&prompt)]);
+    assert_eq!(
+        json_in(&sandbox, &root, &["prompt", "list"])
+            .as_array()
+            .map(Vec::len),
+        Some(0)
+    );
+    json_in(
+        &sandbox,
+        &root,
+        &["plan", "--prompt", &path_str(&prompt), "--apply"],
+    );
+    assert_eq!(
+        json_in(&sandbox, &root, &["prompt", "list"])
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+}
