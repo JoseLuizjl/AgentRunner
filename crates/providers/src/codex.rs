@@ -48,10 +48,14 @@ impl Adapter for Codex {
         let mut args: Vec<String> = vec![
             "exec".into(),
             "--sandbox".into(),
-            config
-                .sandbox
-                .clone()
-                .unwrap_or_else(|| "workspace-write".into()),
+            if request.read_only {
+                "read-only".to_string()
+            } else {
+                config
+                    .sandbox
+                    .clone()
+                    .unwrap_or_else(|| "workspace-write".into())
+            },
             "--cd".into(),
             request.cwd.to_string_lossy().to_string(),
         ];
@@ -337,6 +341,7 @@ mod tests {
             timeout: Duration::from_secs(60),
             prompt_file: None,
             allowed_commands: Vec::new(),
+            read_only: false,
         };
         let invocation = Codex.invocation(&request, &ProviderConfig::default());
         let resume_at = invocation

@@ -998,6 +998,7 @@ fn run_task(
         timeout: Duration::from_secs(u64::from(run.budget.session_timeout_minutes.max(1)) * 60),
         prompt_file: Some(prompt_path.clone()),
         allowed_commands: gates.iter().map(|gate| gate.run.clone()).collect(),
+        read_only: false,
     };
     let outcome = {
         let store = &mut *engine.store;

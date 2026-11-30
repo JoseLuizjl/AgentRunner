@@ -51,6 +51,7 @@ pub struct ExecutionRequest {
     pub timeout: Duration,
     pub prompt_file: Option<PathBuf>,
     pub allowed_commands: Vec<String>,
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone)]
