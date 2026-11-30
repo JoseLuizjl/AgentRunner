@@ -205,15 +205,19 @@ pub fn process_is_alive(pid: u32) -> bool {
             .output()
             .map(|output| String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\"")))
             .unwrap_or(false)
+    } else if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let state = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next());
+        !matches!(state, Some("Z" | "X"))
     } else {
-        Path::new(&format!("/proc/{pid}")).exists()
-            || Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|status| status.success())
-                .unwrap_or(false)
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
     }
 }
 
@@ -386,7 +390,7 @@ pub fn spawn_detached(
     program: &Path,
     args: &[String],
     log_file: &Path,
-) -> Result<u32, ProcessError> {
+) -> Result<Child, ProcessError> {
     let display = program.display().to_string();
     stop_inheriting_std_handles();
     if let Some(parent) = log_file.parent() {
@@ -421,7 +425,7 @@ pub fn spawn_detached(
             source,
         })
     })?;
-    Ok(spawned.id())
+    Ok(spawned)
 }
 
 #[cfg(windows)]
@@ -603,6 +607,26 @@ mod tests {
         let lines = seen.lock().expect("lock").clone();
         assert!(lines.iter().any(|line| line.trim() == "one"));
         assert!(lines.iter().any(|line| line.trim() == "two"));
+    }
+
+    #[test]
+    fn detached_children_can_be_reaped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/C".to_string(), "exit 0".to_string()])
+        } else {
+            ("sh", vec!["-c".to_string(), "exit 0".to_string()])
+        };
+        let program = find_executable(program).expect("shell");
+        let mut child =
+            spawn_detached(&program, &args, &dir.path().join("child.log")).expect("spawn");
+        let pid = child.id();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().expect("try_wait").is_none() {
+            assert!(Instant::now() < deadline, "detached child did not exit");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!process_is_alive(pid));
     }
 
     #[test]
