@@ -1,9 +1,11 @@
+mod context;
 pub mod daemon;
 mod data;
 mod doctor;
 mod export;
 mod feature;
 mod init;
+mod memory;
 mod milestone;
 mod project;
 mod prompt;
@@ -49,6 +51,8 @@ pub fn dispatch(app: &mut App, command: Command) -> CliResult {
         Command::Provider { command } => provider::run(app, command),
         Command::Session { command } => session::run(app, command),
         Command::Daemon { command } => daemon::run_command(app, command),
+        Command::Memory { command } => memory::run(app, command),
+        Command::Context { command } => context::run(app, command),
         Command::Build(args) => run::mode(app, Mode::Build, args, None),
         Command::Fix(args) => run::mode(app, Mode::Fix, args, None),
         Command::Design { args, mode } => run::mode(app, Mode::Design, args, Some(mode)),
