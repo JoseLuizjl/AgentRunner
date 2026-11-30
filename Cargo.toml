@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,8 @@ repository = "https://github.com/JoseLuizjl/AgentRunner"
 [workspace.dependencies]
 agent-runner-core = { path = "crates/core" }
 agent-runner-store = { path = "crates/store" }
+agent-runner-config = { path = "crates/config" }
+agent-runner-process = { path = "crates/process" }
 
 anyhow = "1.0.105"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }

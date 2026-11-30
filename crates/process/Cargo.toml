@@ -1,0 +1,17 @@
+[package]
+name = "agent-runner-process"
+description = "Child process execution with timeouts, bounded capture and tree termination"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
