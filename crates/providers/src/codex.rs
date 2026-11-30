@@ -336,6 +336,7 @@ mod tests {
             resume_session: Some("thread-1".into()),
             timeout: Duration::from_secs(60),
             prompt_file: None,
+            allowed_commands: Vec::new(),
         };
         let invocation = Codex.invocation(&request, &ProviderConfig::default());
         let resume_at = invocation

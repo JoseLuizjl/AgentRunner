@@ -50,6 +50,7 @@ pub struct ExecutionRequest {
     pub resume_session: Option<String>,
     pub timeout: Duration,
     pub prompt_file: Option<PathBuf>,
+    pub allowed_commands: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
