@@ -1,0 +1,118 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ConfigResult, read_toml, write_atomic};
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    pub default_provider: Option<String>,
+    pub runs: RunDefaults,
+    pub dashboard: DashboardConfig,
+    pub providers: BTreeMap<String, ProviderConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RunDefaults {
+    pub max_iterations: u32,
+    pub max_consecutive_no_progress: u32,
+    pub session_timeout_minutes: u32,
+    pub allow_provider_fallback: bool,
+    pub fallback_providers: Vec<String>,
+    pub max_usage_limit_waits: u32,
+    pub auto_resume_after_restart: bool,
+}
+
+impl Default for RunDefaults {
+    fn default() -> Self {
+        RunDefaults {
+            max_iterations: 50,
+            max_consecutive_no_progress: 3,
+            session_timeout_minutes: 60,
+            allow_provider_fallback: false,
+            fallback_providers: Vec::new(),
+            max_usage_limit_waits: 6,
+            auto_resume_after_restart: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DashboardConfig {
+    pub host: String,
+    pub port: u16,
+}
+
+impl Default for DashboardConfig {
+    fn default() -> Self {
+        DashboardConfig {
+            host: "127.0.0.1".to_string(),
+            port: 43871,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderConfig {
+    pub kind: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    pub sandbox: Option<String>,
+    pub extra_args: Vec<String>,
+    pub enabled: Option<bool>,
+}
+
+impl AppConfig {
+    pub fn load(path: &Path) -> ConfigResult<AppConfig> {
+        read_toml::<AppConfig>(path).map(|(config, _)| config)
+    }
+
+    pub fn save(&self, path: &Path) -> ConfigResult<()> {
+        let text = toml::to_string_pretty(self).unwrap_or_default();
+        write_atomic(path, &text)
+    }
+
+    pub fn provider(&self, name: &str) -> ProviderConfig {
+        self.providers.get(name).cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_yields_defaults_and_roundtrips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        let mut config = AppConfig::load(&path).expect("defaults");
+        assert_eq!(config.dashboard.port, 43871);
+        config.default_provider = Some("codex".into());
+        config.providers.insert(
+            "local".into(),
+            ProviderConfig {
+                kind: Some("command".into()),
+                command: Some("my-agent".into()),
+                args: vec!["--prompt-file".into(), "{prompt_file}".into()],
+                ..ProviderConfig::default()
+            },
+        );
+        config.save(&path).expect("save");
+        assert_eq!(AppConfig::load(&path).expect("reload"), config);
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "unknown_key = 1\n").expect("write");
+        assert!(AppConfig::load(&path).is_err());
+    }
+}
