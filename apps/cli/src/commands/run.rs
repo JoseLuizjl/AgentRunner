@@ -240,17 +240,17 @@ fn launch(
     instructions: Option<String>,
 ) -> CliResult {
     let created = run::create_run(app.store()?, project, &request)?;
+    if let Some(text) = &instructions {
+        app.store()?.add_event(&agent_runner_store::NewEvent {
+            project_id: Some(project.id),
+            run_id: Some(created.id.clone()),
+            kind: "run.workflow".into(),
+            message: request.workflow.clone(),
+            payload: json!({ "instructions": text }),
+            ..Default::default()
+        })?;
+    }
     if execution.detach {
-        if instructions.is_some() {
-            app.store()?.add_event(&agent_runner_store::NewEvent {
-                project_id: Some(project.id),
-                run_id: Some(created.id.clone()),
-                kind: "run.workflow".into(),
-                message: request.workflow.clone(),
-                payload: json!({ "instructions": instructions }),
-                ..Default::default()
-            })?;
-        }
         let log = spawn_worker(app, &created.id)?;
         app.out.emit(&json!({ "run": created, "log": log }), |style| {
             format!(
