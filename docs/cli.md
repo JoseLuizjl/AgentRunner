@@ -1,0 +1,91 @@
+# CLI reference
+
+`agent-runner --help` and `agent-runner <command> --help` are authoritative; this page groups the commands by purpose.
+
+## Global options
+
+| Option | Meaning |
+|---|---|
+| `--json` | Machine-readable output on stdout. Errors are printed as JSON on stderr. |
+| `-p, --project <slug\|key\|path>` | Project to act on. Defaults to the registered project that contains the current directory. Also `AGENT_RUNNER_PROJECT`. |
+| `-v` | More logging on stderr (repeatable). `AGENT_RUNNER_LOG` accepts tracing filters. |
+
+Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invalid input or conflict (for example a dependency cycle), `5` unavailable (tool or provider missing), `6` permission required (untrusted configuration, confirmation needed).
+
+## Environment and data
+
+| Command | |
+|---|---|
+| `doctor` | Data directory, database, configuration, git, GitHub CLI and installed agents. |
+| `data paths \| backup [--output] \| check` | Locations, consistent backup, integrity check. |
+| `completions <shell>` | Shell completion script. |
+
+## Projects
+
+| Command | |
+|---|---|
+| `workspace add <path> [--depth N] [--exclude pattern] [--no-scan]` | Register a folder of projects and discover them. |
+| `workspace list \| scan [path] \| remove <path>` | |
+| `project add [path] [--name]` | Register one project. Nested paths are refused; they belong to the enclosing project. |
+| `project list [--all] \| inspect [project] [--markdown] \| refresh` | |
+| `project move <project> <new-path>` | Relocate a project reported as missing. |
+| `project set --mode --level --profile --name --description` | |
+| `project trust [--revoke]` | Approve the current `.agent-runner/project.toml`. |
+| `project remove <project> --yes` | Deletes Agent Runner's data for the project; source files are untouched. |
+| `init [path] [--level] [--force]` | Register the project and write a trusted `project.toml` with detected verification commands. |
+
+## Planning and tracking
+
+| Command | |
+|---|---|
+| `task add <title> [-d] [--priority] [--kind] [-l label] [-a criterion] [--depends-on KEY] [--feature] [--milestone]` | |
+| `task list [-s status] [--label] [--milestone] [--ready] [--all]` | |
+| `task show <key>` | Dependencies, verification evidence, sessions and history. |
+| `task next [--milestone] [--label]` | The scheduler's choice and why. |
+| `task update <key> ...` | Edit fields; labels and criteria are appended. |
+| `task dep add\|remove <task> <depends-on>` | Cycles are rejected with the cycle path. |
+| `task start \| done [--verify] [--note] \| block -r reason \| reopen \| cancel` | Manual lifecycle. `done --verify` runs the trusted gates and records evidence. |
+| `task graph` | Dependency order and critical path. |
+| `feature add \| list \| show \| set <key> <maturity> -e evidence [--kind] [--verification id]` | `verified` and `production_ready` need a passing verification record; agent claims cannot mark features functional. |
+| `milestone add \| list` | |
+| `plan --import <file\|dir> [--apply]` | Deterministic Markdown import with source references. |
+| `plan --prompt <file> [--agent provider] [--apply]` | Store the prompt (on apply) and import it, optionally decomposed by an agent in a read-only session. |
+| `bootstrap [--agent provider] [--apply]` | Print the project bootstrap prompt, or run it read-only and preview the proposed backlog. |
+| `prompt import <file> [--name] [--category] [--global] \| list \| show <name> [--rev N] \| diff <name> <from> <to>` | Versioned prompts. |
+| `export [--dir]` | PROJECT.md, ROADMAP.md, PROGRESS.md, CHECKPOINT.md, TASKS.json, FEATURES.json. |
+
+## Execution
+
+| Command | |
+|---|---|
+| `start [--provider] [-t KEY] [--milestone] [--label] [--max-iterations] [--max-tasks] [--max-minutes] [--session-timeout] [--fallback] [--detach \| --queue] [--no-wait]` | Start a run. |
+| `build \| fix \| improve \| polish \| refactor \| optimize \| test \| review \| audit \| research "<request>"` | One task plus a scoped run. `--no-run` only creates the task. |
+| `design "<request>" --mode audit\|redesign\|implement\|validate` | |
+| `status [--all] [--compact]` | Runs, current task, wait state, heartbeat. |
+| `stop [run] \| pause [run] \| resume [run] [--detach]` | |
+| `run list [--all] \| show <id>` | |
+| `session list [--all] \| show <id> \| log <id> [--tail N]` | |
+| `provider list \| doctor <name>` | Installation, version, sign-in status and capability matrix. |
+| `daemon run [--once] \| start \| stop \| status \| install [--yes] \| uninstall [--yes]` | |
+
+## Knowledge
+
+| Command | |
+|---|---|
+| `memory add <title> -b body [-k kind] [--tag] [--task] [--source]` | |
+| `memory search \| list \| show \| forget \| stale [--clear] \| prune [--older-than-days] \| export [-o]` | |
+| `context search <query>` | References across memories, documents and tasks. |
+| `context get <reference>` | Expand `memory:12`, `doc:README.md`, `task:AR-3` or `checkpoint:4`. |
+| `context show [task] [--budget N]` | The packet an agent would receive, with sources and omissions. |
+| `context handoff` | Compact state summary for a new session. |
+
+## Repositories and integrations
+
+| Command | |
+|---|---|
+| `repo status \| log [--limit] \| branches` | Local git state for every repository in the project. |
+| `github status \| sync \| repo \| issues \| prs \| runs \| releases \| milestones [--refresh]` | Read-only, through `gh`, cached locally. |
+| `integration install\|uninstall <claude\|codex> [--yes] [--no-hooks]` | Preview unless `--yes`. |
+| `integration list \| doctor` | |
+| `mcp serve` | MCP server over stdio, started by coding agents. |
+| `dashboard [--port] [--no-open]` | Local dashboard on 127.0.0.1. |
