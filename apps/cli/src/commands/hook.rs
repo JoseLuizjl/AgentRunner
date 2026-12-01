@@ -87,6 +87,9 @@ pub fn summarize_transcript(text: &str) -> TranscriptSummary {
 }
 
 fn handle_claude(app: &mut App, input: &Value) -> CliResult<Option<String>> {
+    if std::env::var_os("AGENT_RUNNER_SESSION").is_some() {
+        return Ok(None);
+    }
     let event = input
         .get("hook_event_name")
         .and_then(Value::as_str)

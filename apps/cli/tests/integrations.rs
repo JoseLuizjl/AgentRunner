@@ -143,3 +143,83 @@ fn scenario_b_claude_hooks_record_sessions_and_inject_context() {
         "unregistered directories are left alone"
     );
 }
+
+#[test]
+fn mcp_cannot_change_tasks_owned_by_a_run() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.mkdir("app");
+    sandbox.write("app/Cargo.toml", "[package]\nname = \"app\"\n");
+    sandbox.write(
+        "app/.agent-runner/project.toml",
+        "[[verify]]\nname = \"ok\"\nrun = \"echo verified\"\n",
+    );
+    sandbox.json(&["project", "add", &path_str(&root)]);
+    sandbox
+        .cmd()
+        .current_dir(&root)
+        .args(["project", "trust"])
+        .assert()
+        .success();
+    sandbox.json(&["--project", "app", "task", "add", "Wire the parser"]);
+    let paths = sandbox.json(&["data", "paths"]);
+    let database = paths["database"].as_str().expect("database path");
+    {
+        let mut store =
+            agent_runner_store::Store::open(std::path::Path::new(database)).expect("store");
+        let project = store.find_project("app").expect("project");
+        let task = store.task_by_key(project.id, "APP-1").expect("task");
+        assert!(
+            store
+                .acquire_lease(
+                    task.id,
+                    "run-1234",
+                    chrono::Utc::now() + chrono::Duration::minutes(10),
+                    None
+                )
+                .expect("lease")
+        );
+    }
+    let input = requests(&[
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "task_complete", "arguments": { "key": "APP-1" } } }),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "task_block", "arguments": { "key": "APP-1", "reason": "stuck" } } }),
+    ]);
+    let output = sandbox
+        .cmd()
+        .current_dir(&root)
+        .args(["mcp", "serve"])
+        .write_stdin(input)
+        .output()
+        .expect("run");
+    let replies = responses(&output.stdout);
+    for reply in &replies {
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(
+            tool_text(reply).contains("being worked on by an Agent Runner run"),
+            "{}",
+            tool_text(reply)
+        );
+    }
+    let task = sandbox.json(&["--project", "app", "task", "show", "APP-1"]);
+    assert_eq!(task["task"]["status"], "running");
+}
+
+#[test]
+fn hooks_ignore_sessions_started_by_agent_runner() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.mkdir("app");
+    sandbox.write("app/package.json", "{}");
+    sandbox.json(&["project", "add", &path_str(&root)]);
+    sandbox.json(&["--project", "app", "project", "set", "--mode", "assisted"]);
+    let start = serde_json::json!({ "hook_event_name": "SessionStart", "session_id": "managed-1", "cwd": path_str(&root) });
+    let output = sandbox
+        .cmd()
+        .env("AGENT_RUNNER_SESSION", "1")
+        .args(["hook", "claude"])
+        .write_stdin(start.to_string())
+        .output()
+        .expect("run");
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    let sessions = sandbox.json(&["--project", "app", "session", "list"]);
+    assert_eq!(sessions.as_array().map(Vec::len), Some(0));
+}
