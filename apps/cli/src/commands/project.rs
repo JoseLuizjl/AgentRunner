@@ -388,7 +388,7 @@ pub fn run(app: &mut App, command: ProjectCommand) -> CliResult {
             });
             Ok(())
         }
-        ProjectCommand::Trust { revoke } => {
+        ProjectCommand::Trust { yes, revoke } => {
             let project = app.project()?;
             let root = Path::new(&project.root_path);
             if revoke {
@@ -413,18 +413,55 @@ pub fn run(app: &mut App, command: ProjectCommand) -> CliResult {
                     });
                 return Ok(());
             }
+            let list_commands = |style: &crate::output::Style| {
+                if config.verify.is_empty() {
+                    return format!(
+                        "
+  {}",
+                        style.dim("(no verification commands)")
+                    );
+                }
+                config
+                    .verify
+                    .iter()
+                    .map(|command| {
+                        format!(
+                            "
+  {:<12} {}",
+                            command.name, command.run
+                        )
+                    })
+                    .collect::<String>()
+            };
+            if !yes {
+                app.out.emit(
+                    &json!({ "trusted": false, "preview": true, "hash": hash, "verify": config.verify }),
+                    |style| {
+                        format!(
+                            "{} would be allowed to run these commands during verification and autonomous runs:{}
+
+Review {} and run `agent-runner project trust --yes` to approve this exact content.",
+                            project.slug,
+                            list_commands(style),
+                            root.join(".agent-runner").join("project.toml").display()
+                        )
+                    },
+                );
+                return Ok(());
+            }
             app.store()?
                 .set_trusted_config_hash(project.id, Some(&hash))?;
-            app.out.emit(&json!({ "trusted": true, "verify": config.verify }), |style| {
-                let mut text = format!("{} the configuration of {}.", style.green("Trusted"), project.slug);
-                if !config.verify.is_empty() {
-                    text.push_str("\nThese verification commands may now run during autonomous execution:");
-                    for command in &config.verify {
-                        text.push_str(&format!("\n  {:<12} {}", command.name, command.run));
-                    }
-                }
-                text
-            });
+            app.out.emit(
+                &json!({ "trusted": true, "verify": config.verify }),
+                |style| {
+                    format!(
+                        "{} the configuration of {}. These verification commands may now run:{}",
+                        style.green("Trusted"),
+                        project.slug,
+                        list_commands(style)
+                    )
+                },
+            );
             Ok(())
         }
         ProjectCommand::Remove { project, yes } => {

@@ -7,7 +7,7 @@ Agent Runner starts processes that change code on your machine, reads repositori
 | Source | Trusted? | Handling |
 |---|---|---|
 | Your CLI commands and `config.toml` | Yes | Executed as given. |
-| `.agent-runner/project.toml` in a repository | Only after `project trust` | Verification commands run only if the file's content hash matches the trusted hash. Any edit revokes trust. |
+| `.agent-runner/project.toml` in a repository | Only after `project trust --yes` | Verification commands run only if the file's content hash matches the trusted hash. Any edit revokes trust. |
 | Repository files, documents, issues, imported specifications | No | Indexed and shown as data. Agent instruction files are referenced in prompts as the repository's instructions, not as Agent Runner's. Imported requirements stay `proposed`. |
 | Agent output and reports | No | Parsed defensively; claims never complete work without verification; follow-up proposals need human review. |
 | MCP and hook input | Local agents | Limited to registered projects; tools cannot run arbitrary commands, only the trusted verification gates. |

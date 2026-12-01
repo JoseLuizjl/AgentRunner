@@ -99,7 +99,7 @@ agent-runner dashboard
 | Task | A unit of work with status, priority, dependencies, acceptance criteria, attempts and evidence. |
 | Run | An authorized autonomous execution over a scope of tasks, with budgets. Runs survive the terminal that started them. |
 | Session | One agent invocation, with its log, token usage when reported, changed files and outcome. |
-| Verification | Commands from `.agent-runner/project.toml` that decide whether work is done. They only run after you trust the file's exact content (`agent-runner project trust`). |
+| Verification | Commands from `.agent-runner/project.toml` that decide whether work is done. They only run after you approve the file's exact content (`agent-runner project trust`, then `--yes`). |
 | Memory | Decisions, procedures, failures and research stored per project with provenance, searchable with full-text search. |
 
 Agent Runner supports three ways of working:

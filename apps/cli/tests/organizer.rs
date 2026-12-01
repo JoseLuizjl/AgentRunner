@@ -79,7 +79,17 @@ fn scenario_a_manage_project_without_any_ai_provider() {
         .assert()
         .code(6)
         .stderr(predicate::str::contains("project trust"));
-    in_project(&sandbox, &root, &["project", "trust"]);
+    let preview = in_project(&sandbox, &root, &["project", "trust"]);
+    assert_eq!(preview["trusted"], false);
+    assert_eq!(preview["preview"], true);
+    assert!(!preview["verify"].as_array().expect("commands").is_empty());
+    sandbox
+        .cmd()
+        .current_dir(&root)
+        .args(["task", "done", &schema_key, "--verify"])
+        .assert()
+        .code(6);
+    in_project(&sandbox, &root, &["project", "trust", "--yes"]);
     let done = in_project(&sandbox, &root, &["task", "done", &schema_key, "--verify"]);
     assert_eq!(done["task"]["completion_source"], "verified");
     assert_eq!(done["verification"]["passed"], true);

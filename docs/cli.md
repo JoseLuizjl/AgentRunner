@@ -30,7 +30,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `project list [--all] \| inspect [project] [--markdown] \| refresh` | |
 | `project move <project> <new-path>` | Relocate a project reported as missing. |
 | `project set --mode --level --profile --name --description` | |
-| `project trust [--revoke]` | Approve the current `.agent-runner/project.toml`. |
+| `project trust [--yes \| --revoke]` | Show the verification commands in `.agent-runner/project.toml`; `--yes` approves the current content. |
 | `project remove <project> --yes` | Deletes Agent Runner's data for the project; source files are untouched. |
 | `init [path] [--level] [--force]` | Register the project and write a trusted `project.toml` with detected verification commands. |
 
