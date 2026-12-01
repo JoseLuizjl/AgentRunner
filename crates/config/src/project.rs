@@ -30,6 +30,7 @@ pub struct ProjectSection {
 pub struct ExecutionConfig {
     pub provider: Option<String>,
     pub max_attempts: u32,
+    pub max_continuations: u32,
     pub commit_after_task: bool,
     pub require_changes: bool,
     pub allow_dirty_start: bool,
@@ -40,6 +41,7 @@ impl Default for ExecutionConfig {
         ExecutionConfig {
             provider: None,
             max_attempts: 3,
+            max_continuations: 8,
             commit_after_task: false,
             require_changes: false,
             allow_dirty_start: true,

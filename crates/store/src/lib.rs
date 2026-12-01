@@ -20,7 +20,10 @@ pub use tasks::{
     TaskPatch,
 };
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, include_str!("../migrations/0001_initial.sql"))];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, include_str!("../migrations/0001_initial.sql")),
+    (2, include_str!("../migrations/0002_continuations.sql")),
+];
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -196,10 +199,35 @@ mod tests {
         let path = dir.path().join("nested").join("agent-runner.db");
         {
             let store = Store::open(&path).expect("open");
-            assert_eq!(store.schema_version().expect("version"), 1);
+            assert_eq!(store.schema_version().expect("version"), latest_version());
         }
         let store = Store::open(&path).expect("reopen");
         assert_eq!(store.integrity_check().expect("check"), "ok");
+    }
+
+    fn latest_version() -> i64 {
+        MIGRATIONS.last().map(|(version, _)| *version).unwrap_or(0)
+    }
+
+    #[test]
+    fn upgrades_a_version_one_database_in_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("v1.db");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("open");
+            conn.execute_batch(MIGRATIONS[0].1).expect("v1 schema");
+            conn.pragma_update(None, "user_version", 1)
+                .expect("version");
+            conn.execute(
+                "INSERT INTO projects (slug, key, name, root_path, created_at, updated_at) VALUES ('old', 'OLD', 'Old', '/old', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("project");
+        }
+        let store = Store::open(&path).expect("upgrade");
+        assert_eq!(store.schema_version().expect("version"), latest_version());
+        let project = store.find_project("old").expect("project survives");
+        assert_eq!(project.name, "Old");
     }
 
     #[test]
@@ -219,7 +247,7 @@ mod tests {
             .collect();
         for handle in handles {
             let version = handle.join().expect("thread").expect("open");
-            assert_eq!(version, 1);
+            assert_eq!(version, latest_version());
         }
     }
 

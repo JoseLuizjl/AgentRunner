@@ -23,13 +23,14 @@ Every key is optional. Unknown keys are rejected so typos do not go unnoticed.
 default_provider = "claude"
 
 [runs]
-max_iterations = 50               # agent sessions per run
-max_consecutive_no_progress = 3
-session_timeout_minutes = 60
+max_iterations = 0                # agent sessions per run; 0 means no limit
+max_consecutive_no_progress = 3   # sessions in a row with no completion and no repository change
+session_timeout_minutes = 90      # a session that times out with progress is continued
 allow_provider_fallback = false
 fallback_providers = ["codex"]
-max_usage_limit_waits = 6
-auto_resume_after_restart = false
+max_usage_limit_waits = 12        # waits without a provider-stated reset time
+auto_resume_after_restart = true  # the daemon resumes interrupted runs
+max_auto_resumes = 3              # automatic resumes without progress before giving up
 
 [dashboard]
 host = "127.0.0.1"                # only loopback addresses are accepted
@@ -63,6 +64,7 @@ profiles = ["web_app"]
 [execution]
 provider = "codex"            # default provider for this project
 max_attempts = 3
+max_continuations = 8         # extra sessions for a task that is making progress
 require_changes = false
 commit_after_task = false     # commit task-owned files after verified completion
 allow_dirty_start = true

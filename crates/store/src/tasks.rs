@@ -139,6 +139,7 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         source_refs: json(row, "source_refs")?,
         attempts: row.get("attempts")?,
         max_attempts: row.get("max_attempts")?,
+        continuations: row.get("continuations")?,
         not_before: optional_timestamp(row, "not_before")?,
         blocked_reason: row.get("blocked_reason")?,
         lease_owner: row.get("lease_owner")?,
@@ -389,7 +390,8 @@ impl Store {
                     lease_owner = CASE WHEN ?7 THEN NULL ELSE lease_owner END,
                     lease_expires_at = CASE WHEN ?7 THEN NULL ELSE lease_expires_at END,
                     not_before = CASE WHEN ?2 = 'pending' THEN NULL ELSE not_before END,
-                    attempts = CASE WHEN ?2 = 'pending' AND ?8 IN ('failed', 'cancelled', 'completed') THEN 0 ELSE attempts END
+                    attempts = CASE WHEN ?2 = 'pending' AND ?8 IN ('failed', 'cancelled', 'completed') THEN 0 ELSE attempts END,
+                    continuations = CASE WHEN ?2 = 'pending' AND ?8 IN ('failed', 'cancelled', 'completed') THEN 0 ELSE continuations END
                  WHERE id = ?1",
                 params![
                     id,
@@ -467,6 +469,14 @@ impl Store {
         self.conn().execute(
             "UPDATE tasks SET attempts = attempts + 1, not_before = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, not_before.map(format_timestamp), now_text()],
+        )?;
+        self.task(id)
+    }
+
+    pub fn record_continuation(&mut self, id: i64) -> StoreResult<Task> {
+        self.conn().execute(
+            "UPDATE tasks SET continuations = continuations + 1, not_before = NULL, updated_at = ?2 WHERE id = ?1",
+            params![id, now_text()],
         )?;
         self.task(id)
     }

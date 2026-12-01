@@ -101,6 +101,12 @@ pub enum Notice {
         key: String,
         reason: String,
     },
+    TaskContinued {
+        key: String,
+        reason: String,
+        session: u32,
+        limit: u32,
+    },
     Waiting {
         until: DateTime<Utc>,
         reason: String,
@@ -124,6 +130,7 @@ pub struct Engine<'a> {
 
 enum Iteration {
     Completed,
+    Continued,
     Attempted,
     Skipped,
     Transient(Failure),
@@ -465,6 +472,7 @@ fn run_loop(
         let run = engine.store.run(run_id)?;
         let (completed, progress) = match &iteration {
             Iteration::Completed => (1, true),
+            Iteration::Continued => (0, true),
             Iteration::Attempted => (0, false),
             _ => (0, true),
         };
@@ -484,14 +492,17 @@ fn run_loop(
             run.tasks_completed + completed,
             no_progress,
         )?;
-        match iteration {
-            Iteration::Completed | Iteration::Attempted | Iteration::Skipped => {
-                usage_waits = if matches!(iteration, Iteration::Completed) {
-                    0
-                } else {
-                    usage_waits
-                };
+        if matches!(iteration, Iteration::Completed | Iteration::Continued) {
+            usage_waits = 0;
+            if run.auto_resumes > 0 {
+                engine.store.set_run_auto_resumes(run_id, 0)?;
             }
+        }
+        match iteration {
+            Iteration::Completed
+            | Iteration::Continued
+            | Iteration::Attempted
+            | Iteration::Skipped => {}
             Iteration::Stop => {
                 return Ok((
                     RunStatus::Stopped,
@@ -528,11 +539,11 @@ fn handle_limit(
     usage_waits: &mut u32,
 ) -> EngineResult<Option<(RunStatus, ExitReason, String)>> {
     let now = Utc::now();
-    let resume_at = failure
-        .retry_at
-        .filter(|at| *at > now)
-        .unwrap_or_else(|| now + limit_backoff(*usage_waits));
-    *usage_waits += 1;
+    let known_reset = failure.retry_at.filter(|at| *at > now);
+    let resume_at = known_reset.unwrap_or_else(|| now + limit_backoff(*usage_waits));
+    if known_reset.is_none() {
+        *usage_waits += 1;
+    }
     engine.store.set_provider_state(
         &run.provider,
         "waiting",
@@ -574,12 +585,12 @@ fn handle_limit(
     } else {
         ExitReason::ProviderUnavailable
     };
-    if *usage_waits > options.max_usage_limit_waits {
+    if known_reset.is_none() && *usage_waits > options.max_usage_limit_waits {
         return Ok(Some((
             RunStatus::Failed,
             exit_reason,
             format!(
-                "gave up after {} provider waits: {reason}",
+                "gave up after {} provider waits without a stated reset time: {reason}",
                 *usage_waits - 1
             ),
         )));
@@ -657,6 +668,7 @@ struct Workspace {
     git: Option<Git>,
     baseline_head: Option<String>,
     baseline_dirty: Vec<String>,
+    session_start_tree: Option<String>,
 }
 
 impl Workspace {
@@ -675,6 +687,7 @@ impl Workspace {
             })
             .unwrap_or_default();
         Workspace {
+            session_start_tree: git.as_ref().and_then(|git| git.working_tree_id().ok()),
             git,
             baseline_head,
             baseline_dirty,
@@ -717,11 +730,23 @@ impl Workspace {
                     .collect()
             })
             .unwrap_or_default();
+        let git = Git::try_open(root);
         Ok(Workspace {
-            git: Git::try_open(root),
+            session_start_tree: git.as_ref().and_then(|git| git.working_tree_id().ok()),
+            git,
             baseline_head,
             baseline_dirty,
         })
+    }
+
+    fn progressed(&self, changed: &[String]) -> bool {
+        match (&self.git, &self.session_start_tree) {
+            (Some(git), Some(before)) => git
+                .working_tree_id()
+                .map(|after| &after != before)
+                .unwrap_or(!changed.is_empty()),
+            _ => !changed.is_empty(),
+        }
     }
 
     fn changed_files(&self, reported: &[String]) -> Vec<String> {
@@ -803,6 +828,7 @@ fn record_failed_attempt(
         &format!("{} {}: {note}", task.key, target),
         workspace,
         true,
+        serde_json::Value::Null,
     )?;
     event(
         engine.store,
@@ -822,6 +848,123 @@ fn record_failed_attempt(
     Ok(Iteration::Attempted)
 }
 
+struct Continuation<'a> {
+    reason: &'a str,
+    summary: Option<&'a str>,
+    details: &'a str,
+    changed: &'a [String],
+}
+
+#[allow(clippy::too_many_arguments)]
+fn continue_task(
+    engine: &mut Engine<'_>,
+    project: &Project,
+    run_id: &str,
+    task: &Task,
+    session_id: &str,
+    workspace: &Workspace,
+    limit: u32,
+    continuation: &Continuation<'_>,
+) -> EngineResult<Iteration> {
+    let updated = engine.store.record_continuation(task.id)?;
+    let note = format!(
+        "continuing in a new session ({}/{limit}): {}",
+        updated.continuations, continuation.reason
+    );
+    engine.store.transition_task(
+        task.id,
+        TaskStatus::Pending,
+        Some(&note),
+        "agent-runner",
+        Some(run_id),
+        None,
+    )?;
+    checkpoint(
+        engine.store,
+        project,
+        run_id,
+        task,
+        session_id,
+        &format!("{} in progress: {}", task.key, continuation.reason),
+        workspace,
+        true,
+        serde_json::json!({
+            "continuation": true,
+            "reason": continuation.reason,
+            "agent_summary": continuation.summary,
+            "details": excerpt(continuation.details, 2_000),
+            "changed_files": continuation.changed.iter().take(60).collect::<Vec<_>>(),
+        }),
+    )?;
+    event(
+        engine.store,
+        project,
+        run_id,
+        Some(task),
+        Some(session_id),
+        "task.continued",
+        note,
+        serde_json::json!({ "continuation": updated.continuations, "limit": limit, "reason": continuation.reason }),
+    );
+    (engine.notify)(&Notice::TaskContinued {
+        key: task.key.clone(),
+        reason: continuation.reason.to_string(),
+        session: updated.continuations + 1,
+        limit: limit + 1,
+    });
+    Ok(Iteration::Continued)
+}
+
+fn continuation_brief(
+    store: &Store,
+    project: &Project,
+    task: &Task,
+) -> EngineResult<Option<String>> {
+    let Some(previous) = store
+        .checkpoints(project.id, Some(task.id), 1)?
+        .into_iter()
+        .next()
+    else {
+        return Ok(None);
+    };
+    if previous.data.get("continuation").and_then(|v| v.as_bool()) != Some(true) {
+        return Ok(None);
+    }
+    let text = |key: &str| {
+        previous
+            .data
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_string)
+    };
+    let mut brief = format!(
+        "This task was started in an earlier session that ended before it was finished ({}). The repository already contains that work: inspect it and continue from where it stopped instead of starting over.\n",
+        text("reason").unwrap_or_else(|| "session ended early".into())
+    );
+    if let Some(summary) = text("agent_summary") {
+        brief.push_str(&format!("\nPrevious session summary: {summary}\n"));
+    }
+    let files: Vec<String> = previous
+        .data
+        .get("changed_files")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !files.is_empty() {
+        brief.push_str(&format!("\nFiles changed so far: {}\n", files.join(", ")));
+    }
+    if let Some(details) = text("details") {
+        brief.push_str(&format!("\nOutstanding problems:\n```\n{details}\n```\n"));
+    }
+    Ok(Some(brief))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn checkpoint(
     store: &mut Store,
@@ -832,8 +975,18 @@ fn checkpoint(
     summary: &str,
     workspace: &Workspace,
     carry_baseline: bool,
+    extra: serde_json::Value,
 ) -> EngineResult<()> {
     let status = workspace.git.as_ref().and_then(|git| git.status().ok());
+    let mut data = serde_json::json!({
+        "task": task.key,
+        "baseline_head": workspace.baseline_head,
+        "baseline_dirty": workspace.baseline_dirty,
+        "carry_baseline": carry_baseline,
+    });
+    if let (Some(target), serde_json::Value::Object(extra)) = (data.as_object_mut(), extra) {
+        target.extend(extra);
+    }
     store.add_checkpoint(&Checkpoint {
         id: 0,
         project_id: project.id,
@@ -843,12 +996,7 @@ fn checkpoint(
         summary: summary.to_string(),
         git_head: workspace.git.as_ref().and_then(Git::head),
         git_dirty: status.as_ref().is_some_and(|s| s.is_dirty()),
-        data: serde_json::json!({
-            "task": task.key,
-            "baseline_head": workspace.baseline_head,
-            "baseline_dirty": workspace.baseline_dirty,
-            "carry_baseline": carry_baseline,
-        }),
+        data,
         created_at: Utc::now(),
     })?;
     Ok(())
@@ -943,7 +1091,9 @@ fn run_task(
     let attempt = task.attempts + 1;
     let packet =
         context::build_packet(engine.store, project, &task, options.context_budget_tokens)?;
+    let continuation = continuation_brief(engine.store, project, &task)?;
     let prompt = build_task_prompt(&PromptInputs {
+        continuation: continuation.as_deref(),
         project,
         task: &task,
         packet: &packet,
@@ -1052,6 +1202,9 @@ fn run_task(
 
     let changed = workspace.changed_files(&outcome.files_touched);
     let report = parse_report(outcome.final_message.as_deref());
+    let progressed = workspace.progressed(&changed);
+    let continuation_limit = config.execution.max_continuations;
+    let can_continue = progressed && task.continuations < continuation_limit;
     engine.store.finish_session(
         &session.id,
         &SessionOutcome {
@@ -1090,6 +1243,7 @@ fn run_task(
                     &format!("{} paused: {}", task.key, failure.message),
                     &workspace,
                     true,
+                    serde_json::Value::Null,
                 )?;
                 Ok(Iteration::Transient(failure))
             }
@@ -1105,6 +1259,32 @@ fn run_task(
                     reason,
                     format!("{}: {}", executor.display_name(), failure.message),
                 ))
+            }
+            _ if can_continue => {
+                let reason = if failure.kind.ends_session_early() {
+                    format!("the session ended early ({})", failure.kind.as_str())
+                } else {
+                    format!(
+                        "the session ended with an error after making changes ({}: {})",
+                        failure.kind.as_str(),
+                        failure.message
+                    )
+                };
+                continue_task(
+                    engine,
+                    project,
+                    run_id,
+                    &task,
+                    &session.id,
+                    &workspace,
+                    continuation_limit,
+                    &Continuation {
+                        reason: &reason,
+                        summary: report.summary.as_deref(),
+                        details: "",
+                        changed: &changed,
+                    },
+                )
             }
             _ => {
                 let details = std::fs::read_to_string(&log_path)
@@ -1163,6 +1343,7 @@ fn run_task(
                 &format!("{} blocked: {reason}", task.key),
                 &workspace,
                 false,
+                serde_json::Value::Null,
             )?;
             (engine.notify)(&Notice::TaskBlocked {
                 key: task.key.clone(),
@@ -1187,17 +1368,75 @@ fn run_task(
                 options.retry_base,
             );
         }
+        ReportedStatus::Partial => {
+            if can_continue {
+                return continue_task(
+                    engine,
+                    project,
+                    run_id,
+                    &task,
+                    &session.id,
+                    &workspace,
+                    continuation_limit,
+                    &Continuation {
+                        reason: "the agent reported partial progress",
+                        summary: report.summary.as_deref(),
+                        details: "",
+                        changed: &changed,
+                    },
+                );
+            }
+            let reason = if progressed {
+                format!(
+                    "the agent reported partial progress and the limit of {continuation_limit} continuation(s) was reached"
+                )
+            } else {
+                "the agent reported partial progress but the repository did not change".to_string()
+            };
+            return record_failed_attempt(
+                engine,
+                project,
+                run_id,
+                &task,
+                &session.id,
+                &reason,
+                report.summary.as_deref().unwrap_or_default(),
+                &workspace,
+                options.retry_base,
+            );
+        }
         ReportedStatus::Completed | ReportedStatus::Unknown => {}
     }
 
-    if report.status == ReportedStatus::Unknown && changed.is_empty() && gates.is_empty() {
+    if report.status == ReportedStatus::Unknown && gates.is_empty() && can_continue {
+        return continue_task(
+            engine,
+            project,
+            run_id,
+            &task,
+            &session.id,
+            &workspace,
+            continuation_limit,
+            &Continuation {
+                reason: "the session ended without reporting completion",
+                summary: report.summary.as_deref(),
+                details: "",
+                changed: &changed,
+            },
+        );
+    }
+    if report.status == ReportedStatus::Unknown && gates.is_empty() {
         return record_failed_attempt(
             engine,
             project,
             run_id,
             &task,
             &session.id,
-            "the agent did not report completion and no repository changes were observed",
+            if changed.is_empty() {
+                "the agent did not report completion and no repository changes were observed"
+            } else {
+                "the agent did not report completion and no further progress was observed"
+            },
             "",
             &workspace,
             options.retry_base,
@@ -1260,6 +1499,27 @@ fn run_task(
             .map(|gate| format!("$ {}\n{}", gate.command, gate.output_excerpt))
             .collect::<Vec<_>>()
             .join("\n\n");
+        if can_continue {
+            let reason = format!(
+                "verification has not passed yet: {}",
+                verification.summary()
+            );
+            return continue_task(
+                engine,
+                project,
+                run_id,
+                &task,
+                &session.id,
+                &workspace,
+                continuation_limit,
+                &Continuation {
+                    reason: &reason,
+                    summary: report.summary.as_deref(),
+                    details: &details,
+                    changed: &changed,
+                },
+            );
+        }
         return record_failed_attempt(
             engine,
             project,
@@ -1382,6 +1642,7 @@ fn run_task(
         &format!("{} completed ({}): {summary}", task.key, source),
         &workspace,
         false,
+        serde_json::Value::Null,
     )?;
     event(
         engine.store,

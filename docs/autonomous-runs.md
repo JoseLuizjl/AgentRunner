@@ -17,18 +17,28 @@ For each iteration Agent Runner:
 
 ## How a task completes
 
-| Agent report | Changes | Verification | Result |
+"Progress" below means the session changed the repository's content: Agent Runner fingerprints the working tree (tracked and untracked files, respecting `.gitignore`) before and after each session. In a directory that is not a git repository, the files the agent reports as changed are used instead.
+
+| Agent report | Progress | Verification | Result |
 |---|---|---|---|
 | `completed` or no report | any | required gates pass | `completed`, source `verified` |
 | `completed` | any | no gates configured | `completed`, source `agent_reported` |
-| no report | none | no gates configured | failed attempt: no evidence |
-| any | any | a required gate fails | failed attempt with the gate output |
+| `partial`, or no report and no gates | yes | not run | continued in a new session |
+| `completed` or no report | yes | a required gate fails | continued in a new session with the gate output |
+| session timeout, context exhausted or crash | yes | not run | continued in a new session |
+| any of the above | no | — | failed attempt |
 | `blocked` | any | not run | `blocked` with the agent's reason |
 | `failed` | any | not run | failed attempt |
 
 Without verification commands, completion rests on the agent's report and is labeled `agent_reported` rather than `verified`. Configure and trust verification commands to get independently verified completion. `execution.require_changes = true` additionally fails attempts that change nothing.
 
-A failed attempt moves the task to `retrying` with a cooldown (30 seconds, doubling, at most 10 minutes) and records a failure memory that is included in the next attempt's prompt. When attempts are exhausted (`max_attempts`, default 3) the task becomes `failed`. Blocked and failed tasks never stop unrelated work; tasks that depend on them wait.
+### Continuing a task across sessions
+
+Large tasks rarely fit in one agent session: the agent runs out of context or time, or stops with work left. When a session made progress, the task is continued rather than failed. The next session starts fresh, with a continuation brief in its prompt: why the previous session stopped, its summary, the files changed so far and any failing verification output. It works from the repository as the previous session left it. Agents are asked to report `partial` with what remains when they cannot finish.
+
+Continuations do not consume attempts. They are bounded per task by `execution.max_continuations` (default 8). After that, further unfinished sessions count as failed attempts.
+
+A failed attempt moves the task to `retrying` with a cooldown (30 seconds, doubling, at most 10 minutes) and records a failure memory that is included in the next attempt's prompt. When attempts are exhausted (`max_attempts`, default 3) the task becomes `failed`. A task therefore runs at most `max_continuations + max_attempts` sessions. Blocked and failed tasks never stop unrelated work; tasks that depend on them wait.
 
 ## Stopping conditions
 
@@ -36,8 +46,8 @@ A run ends when:
 
 - every task in scope is completed (`scope_complete`);
 - nothing is actionable because remaining tasks are blocked, failed or waiting on other runs (`no_actionable_tasks`);
-- the iteration, task or time budget is reached (`budget_exhausted`);
-- several iterations in a row complete nothing (`no_progress`, default 3);
+- an iteration, task or time budget you set is reached (`budget_exhausted`; there is no iteration limit by default);
+- several sessions in a row neither complete a task nor change the repository (`no_progress`, default 3);
 - you run `agent-runner stop` (the current agent process tree is terminated) or `agent-runner pause` (stops after the current task);
 - the provider needs authentication or is missing, or the verification configuration is not trusted.
 
@@ -47,7 +57,7 @@ Usage limits, rate limits, network errors and provider outages are transient: th
 
 - Claude Code reports `rate_limit_event`s with a reset time; Codex failures sometimes state one. When a reset time is known, the run waits until then. Otherwise it uses exponential backoff with jitter (5 minutes doubling, capped at 2 hours).
 - A foreground run waits in place (up to 6 hours by default). With `--no-wait`, or for longer waits, the run is parked as `waiting` and the daemon resumes it when the time comes; Agent Runner starts the daemon for you when this happens.
-- After `runs.max_usage_limit_waits` waits (default 6) the run stops.
+- Waits whose reset time the provider stated never count against the run, however long they are. Waits without a stated reset time are bounded by `runs.max_usage_limit_waits` (default 12, roughly 18 hours of backoff) in a row without progress; then the run stops.
 - If `runs.allow_provider_fallback = true` (or `start --fallback`) and `runs.fallback_providers` lists other providers, the run switches to the first available one. Fallback is off by default and never uses a provider you have not configured.
 
 ## Background execution
@@ -55,7 +65,8 @@ Usage limits, rate limits, network errors and provider outages are transient: th
 - `agent-runner start --detach` starts the run in a detached worker process and returns.
 - `agent-runner start --queue` records the run for the daemon to start.
 - `agent-runner daemon start` runs the daemon; `agent-runner daemon install` previews automatic startup at login (Windows Task Scheduler or a systemd user service) and `--yes` applies it.
-- Interrupted runs (for example after a reboot) are only resumed automatically when `runs.auto_resume_after_restart = true`; otherwise `agent-runner resume` resumes them.
+- Runs interrupted by a crash, a closed terminal or a reboot are resumed by the daemon (`runs.auto_resume_after_restart`, on by default). To survive a reboot, the daemon has to start at login: run `agent-runner daemon install --yes` once.
+- Automatic resumes are bounded: a run resumed `runs.max_auto_resumes` times (default 3) without making progress stays `interrupted` until you run `agent-runner resume`. The count resets whenever the run makes progress.
 
 ## Mode commands
 

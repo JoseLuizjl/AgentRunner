@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use agent_runner_config::AppPaths;
+use agent_runner_core::RunStatus;
 use agent_runner_engine::{registry, run};
 use agent_runner_process::{ProcessSpec, find_executable, process_is_alive, spawn_detached};
+use agent_runner_store::NewEvent;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -137,11 +139,31 @@ fn serve(app: &mut App, once: bool) -> CliResult {
                 short(&stale.id)
             ));
         }
-        let include_interrupted = app.config.runs.auto_resume_after_restart;
-        let due = app.store()?.due_runs(Utc::now(), include_interrupted)?;
+        let max_auto_resumes = app
+            .config
+            .runs
+            .auto_resume_after_restart
+            .then_some(app.config.runs.max_auto_resumes);
+        let due = app.store()?.due_runs(Utc::now(), max_auto_resumes)?;
         for run in due {
             if workers.contains_key(&run.id) {
                 continue;
+            }
+            if run.status == RunStatus::Interrupted {
+                let limit = app.config.runs.max_auto_resumes;
+                let store = app.store()?;
+                store.set_run_auto_resumes(&run.id, run.auto_resumes + 1)?;
+                store.add_event(&NewEvent {
+                    project_id: Some(run.project_id),
+                    run_id: Some(run.id.clone()),
+                    kind: "run.auto_resumed".into(),
+                    message: format!(
+                        "resuming after an interruption ({}/{})",
+                        run.auto_resumes + 1,
+                        limit
+                    ),
+                    ..NewEvent::default()
+                })?;
             }
             let log = app
                 .paths

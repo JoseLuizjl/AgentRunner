@@ -138,6 +138,7 @@ mod tests {
             source_refs: vec![],
             attempts: 0,
             max_attempts: 3,
+            continuations: 0,
             not_before: None,
             blocked_reason: None,
             lease_owner: None,

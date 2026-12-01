@@ -115,6 +115,8 @@ pub struct Run {
     pub iterations: u32,
     pub tasks_completed: u32,
     pub consecutive_no_progress: u32,
+    #[serde(default)]
+    pub auto_resumes: u32,
     pub owner_pid: Option<u32>,
     pub heartbeat_at: Option<DateTime<Utc>>,
     pub resume_at: Option<DateTime<Utc>>,
