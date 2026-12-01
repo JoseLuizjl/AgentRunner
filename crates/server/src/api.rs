@@ -620,33 +620,39 @@ async fn events(
         let database = database.clone();
         move || {
             Store::open(&database)
-                .and_then(|store| store.latest_event_id())
-                .unwrap_or(0)
+                .and_then(|store| Ok((store.latest_event_id()?, store.change_fingerprint()?)))
+                .unwrap_or_default()
         }
     })
     .await
-    .unwrap_or(0);
-    let stream = futures_util::stream::unfold(start, move |last| {
+    .unwrap_or_default();
+    let stream = futures_util::stream::unfold(start, move |(last, fingerprint)| {
         let database = database.clone();
         async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(1500)).await;
                 let database = database.clone();
-                let fresh = tokio::task::spawn_blocking(move || {
-                    Store::open(&database)
-                        .and_then(|store| store.events_after(last, None, 100))
-                        .unwrap_or_default()
+                let observed = tokio::task::spawn_blocking(move || {
+                    let store = Store::open(&database)?;
+                    Ok::<_, agent_runner_store::StoreError>((
+                        store.events_after(last, None, 100)?,
+                        store.change_fingerprint()?,
+                    ))
                 })
-                .await
-                .unwrap_or_default();
-                if let Some(newest) = fresh.last() {
-                    let projects: Vec<Option<i64>> = fresh.iter().map(|e| e.project_id).collect();
-                    let event = Event::default().event("change").data(
-                        json!({ "last_id": newest.id, "count": fresh.len(), "projects": projects })
-                            .to_string(),
-                    );
-                    return Some((Ok(event), newest.id));
+                .await;
+                let Ok(Ok((fresh, current))) = observed else {
+                    continue;
+                };
+                if fresh.is_empty() && current == fingerprint {
+                    continue;
                 }
+                let newest = fresh.last().map_or(last, |event| event.id);
+                let projects: Vec<Option<i64>> = fresh.iter().map(|e| e.project_id).collect();
+                let event = Event::default().event("change").data(
+                    json!({ "last_id": newest, "count": fresh.len(), "projects": projects })
+                        .to_string(),
+                );
+                return Some((Ok(event), (newest, current)));
             }
         }
     });

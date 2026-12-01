@@ -524,6 +524,60 @@ impl Store {
         Ok(events)
     }
 
+    pub fn change_fingerprint(&self) -> StoreResult<String> {
+        const COUNTED: &[&str] = &[
+            "workspaces",
+            "projects",
+            "components",
+            "documents",
+            "milestones",
+            "features",
+            "feature_evidence",
+            "requirements",
+            "tasks",
+            "task_dependencies",
+            "task_history",
+            "runs",
+            "sessions",
+            "events",
+            "verifications",
+            "checkpoints",
+            "memories",
+            "prompts",
+            "prompt_versions",
+            "github_cache",
+        ];
+        let mut parts: Vec<String> = COUNTED
+            .iter()
+            .map(|table| {
+                format!("(SELECT COUNT(*) || '.' || COALESCE(MAX(rowid), 0) FROM {table})")
+            })
+            .collect();
+        parts.extend(
+            [
+                "(SELECT MAX(updated_at) FROM projects)",
+                "(SELECT MAX(updated_at) FROM tasks)",
+                "(SELECT MAX(updated_at) FROM features)",
+                "(SELECT MAX(updated_at) FROM memories)",
+                "(SELECT MAX(fetched_at) FROM github_cache)",
+                "(SELECT group_concat(id || status || COALESCE(ended_at, ''), ',') FROM (SELECT id, status, ended_at FROM runs ORDER BY rowid DESC LIMIT 50))",
+                "(SELECT group_concat(id || status || COALESCE(ended_at, ''), ',') FROM (SELECT id, status, ended_at FROM sessions ORDER BY rowid DESC LIMIT 50))",
+                "(SELECT group_concat(id || status, ',') FROM milestones)",
+                "(SELECT group_concat(id || status, ',') FROM requirements)",
+            ]
+            .map(str::to_string),
+        );
+        let sql = format!(
+            "SELECT {}",
+            parts
+                .iter()
+                .map(|part| format!("COALESCE({part}, '')"))
+                .collect::<Vec<_>>()
+                .join(" || '|' || ")
+        );
+        Ok(self.conn().query_row(&sql, [], |row| row.get(0))?)
+    }
+
     pub fn latest_event_id(&self) -> StoreResult<i64> {
         Ok(self
             .conn()

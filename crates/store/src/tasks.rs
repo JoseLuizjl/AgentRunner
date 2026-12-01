@@ -862,6 +862,42 @@ mod tests {
     }
 
     #[test]
+    fn change_fingerprint_covers_mutations_without_events() {
+        let (mut store, project) = setup();
+        let mut seen = vec![store.change_fingerprint().expect("fingerprint")];
+        let mut changed = |store: &Store, what: &str| {
+            let next = store.change_fingerprint().expect("fingerprint");
+            assert!(
+                !seen.contains(&next),
+                "{what} did not change the fingerprint"
+            );
+            seen.push(next);
+        };
+        let first = store
+            .create_task(project, &NewTask::titled("One"))
+            .expect("one");
+        changed(&store, "create");
+        let second = store
+            .create_task(project, &NewTask::titled("Two"))
+            .expect("two");
+        store.add_dependency(second.id, first.id).expect("dep");
+        changed(&store, "add dependency");
+        store
+            .remove_dependency(second.id, first.id)
+            .expect("remove");
+        changed(&store, "remove dependency");
+        store
+            .transition_task(first.id, TaskStatus::Cancelled, None, "user", None, None)
+            .expect("cancel");
+        changed(&store, "cancel");
+        store
+            .transition_task(first.id, TaskStatus::Pending, None, "user", None, None)
+            .expect("reopen");
+        changed(&store, "reopen");
+        assert_eq!(store.latest_event_id().expect("events"), 0);
+    }
+
+    #[test]
     fn assigns_sequential_keys_and_records_history() {
         let (mut store, project) = setup();
         let first = store

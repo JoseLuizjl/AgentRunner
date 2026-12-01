@@ -51,11 +51,20 @@ export function useRoute(): Route {
 type Listener = () => void;
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
+let connectedBefore = false;
+
+function notifyListeners() {
+  listeners.forEach((listener) => listener());
+}
 
 function ensureEvents() {
   if (source || typeof EventSource === "undefined") return;
   source = new EventSource("/api/v1/events");
-  source.addEventListener("change", () => listeners.forEach((listener) => listener()));
+  source.addEventListener("change", notifyListeners);
+  source.onopen = () => {
+    if (connectedBefore) notifyListeners();
+    connectedBefore = true;
+  };
   source.onerror = () => {
     source?.close();
     source = null;
@@ -63,17 +72,23 @@ function ensureEvents() {
   };
 }
 
+export function onDataChange(listener: Listener): () => void {
+  ensureEvents();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function useLiveUpdates(callback: () => void) {
   useEffect(() => {
-    ensureEvents();
     let timer: number | undefined;
-    const debounced = () => {
+    const unsubscribe = onDataChange(() => {
       window.clearTimeout(timer);
       timer = window.setTimeout(callback, 400);
-    };
-    listeners.add(debounced);
+    });
     return () => {
-      listeners.delete(debounced);
+      unsubscribe();
       window.clearTimeout(timer);
     };
   }, [callback]);
