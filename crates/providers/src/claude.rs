@@ -289,12 +289,12 @@ impl EventParser for ClaudeParser {
                     .and_then(Value::as_str)
                     .unwrap_or("success");
                 if is_error || subtype != "success" {
-                    self.result_error = Some(
-                        self.final_message
-                            .clone()
-                            .filter(|text| !text.is_empty())
-                            .unwrap_or_else(|| format!("Claude Code reported {subtype}")),
-                    );
+                    let text = self.final_message.clone().filter(|text| !text.is_empty());
+                    self.result_error = Some(match (text, subtype) {
+                        (Some(text), "success") => text,
+                        (Some(text), subtype) => format!("{subtype}: {text}"),
+                        (None, subtype) => format!("Claude Code reported {subtype}"),
+                    });
                 }
                 if let Some(usage) = event.get("usage") {
                     let parsed = Usage {

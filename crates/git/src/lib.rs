@@ -111,13 +111,20 @@ impl Git {
     }
 
     fn raw(&self, args: &[&str]) -> GitResult<String> {
-        let spec = ProcessSpec::new(&self.program)
+        self.raw_with_env(args, &[])
+    }
+
+    fn raw_with_env(&self, args: &[&str], env: &[(&str, &Path)]) -> GitResult<String> {
+        let mut spec = ProcessSpec::new(&self.program)
             .args(["-c", "core.quotepath=off", "--no-pager"])
             .args(args.iter().copied())
             .cwd(&self.directory)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_OPTIONAL_LOCKS", "0")
-            .timeout(Duration::from_secs(60));
+            .timeout(Duration::from_secs(120));
+        for (name, value) in env {
+            spec = spec.env(*name, value.to_string_lossy().as_ref());
+        }
         let output = run(&spec)?;
         if output.success() {
             Ok(output.stdout)
@@ -133,6 +140,25 @@ impl Git {
                 message,
             })
         }
+    }
+
+    pub fn working_tree_id(&self) -> GitResult<String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let index =
+            std::env::temp_dir().join(format!("agent-runner-index-{}-{nanos}", std::process::id()));
+        let env = [("GIT_INDEX_FILE", index.as_path())];
+        let result = (|| {
+            if self.head().is_some() {
+                self.raw_with_env(&["read-tree", "HEAD"], &env)?;
+            }
+            self.raw_with_env(&["add", "-A", "--", "."], &env)?;
+            Ok(self.raw_with_env(&["write-tree"], &env)?.trim().to_string())
+        })();
+        let _ = std::fs::remove_file(&index);
+        result
     }
 
     pub fn toplevel(&self) -> GitResult<String> {
@@ -403,11 +429,21 @@ mod tests {
         assert!(head.is_some());
         std::fs::write(path.join("a.txt"), "two").expect("write");
         std::fs::write(path.join("b.txt"), "new").expect("write");
+        let before = git.working_tree_id().expect("tree");
+        assert_eq!(before, git.working_tree_id().expect("same tree"));
         let changed = git.changed_files_since(head.as_deref()).expect("changes");
         assert_eq!(changed, vec!["a.txt".to_string(), "b.txt".to_string()]);
         assert_eq!(git.log(5, None).expect("log")[0].subject, "first");
         assert_eq!(git.branches().expect("branches")[0].name, "main");
         std::fs::write(path.join("staged.txt"), "unrelated").expect("write");
+        assert_ne!(before, git.working_tree_id().expect("changed tree"));
+        assert_eq!(
+            git.raw(&["diff", "--cached", "--name-only"])
+                .expect("index")
+                .trim(),
+            "",
+            "the snapshot must not touch the real index"
+        );
         git_cmd(&["add", "staged.txt"]);
         let task_commit = git
             .commit_paths("task", &["b.txt".into()])
