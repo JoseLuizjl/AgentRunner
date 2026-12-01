@@ -51,6 +51,14 @@ fn presented_token(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| value.to_string())
 }
 
+fn redirect_target(path: &str) -> &str {
+    if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') {
+        path
+    } else {
+        "/"
+    }
+}
+
 fn harden(mut response: Response) -> Response {
     let headers = response.headers_mut();
     let set = |headers: &mut HeaderMap, name: header::HeaderName, value: &'static str| {
@@ -117,7 +125,7 @@ pub async fn guard(
         );
         let response = Response::builder()
             .status(StatusCode::SEE_OTHER)
-            .header(header::LOCATION, request.uri().path())
+            .header(header::LOCATION, redirect_target(request.uri().path()))
             .header(header::SET_COOKIE, cookie)
             .body(Body::empty())
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
@@ -151,6 +159,13 @@ mod tests {
         }
         headers.remove(header::HOST);
         assert!(!allowed_host(&headers, 43871));
+    }
+
+    #[test]
+    fn token_redirects_stay_on_this_origin() {
+        assert_eq!(redirect_target("/projects/app"), "/projects/app");
+        assert_eq!(redirect_target("//evil.example/x"), "/");
+        assert_eq!(redirect_target("/\\evil.example"), "/");
     }
 
     #[test]
