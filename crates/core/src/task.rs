@@ -129,6 +129,8 @@ pub struct Task {
     pub source_refs: Vec<String>,
     pub attempts: u32,
     pub max_attempts: u32,
+    #[serde(default)]
+    pub continuations: u32,
     pub not_before: Option<DateTime<Utc>>,
     pub blocked_reason: Option<String>,
     pub lease_owner: Option<String>,

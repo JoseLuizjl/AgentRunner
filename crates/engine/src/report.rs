@@ -6,6 +6,7 @@ pub const RESULT_FENCE: &str = "agent-runner-result";
 #[serde(rename_all = "snake_case")]
 pub enum ReportedStatus {
     Completed,
+    Partial,
     Blocked,
     Failed,
     Unknown,
@@ -79,6 +80,9 @@ pub fn parse_report(message: Option<&str>) -> AgentReport {
     };
     let status = match raw.status.trim().to_ascii_lowercase().as_str() {
         "completed" | "complete" | "done" | "success" => ReportedStatus::Completed,
+        "partial" | "in_progress" | "in-progress" | "incomplete" | "continue" | "progress" => {
+            ReportedStatus::Partial
+        }
         "blocked" | "needs_input" | "needs-input" | "waiting" => ReportedStatus::Blocked,
         "failed" | "failure" | "error" => ReportedStatus::Failed,
         _ => ReportedStatus::Unknown,
@@ -138,6 +142,13 @@ mod tests {
             "```agent-runner-result\n{\"status\":\"needs_input\",\"blocker\":\"API key\"}\n```",
         ));
         assert_eq!(blocked.status, ReportedStatus::Blocked);
+        let partial = parse_report(Some(
+            "```agent-runner-result
+{\"status\":\"partial\",\"summary\":\"Parser done; codegen remains\"}
+```",
+        ));
+        assert_eq!(partial.status, ReportedStatus::Partial);
+        assert!(partial.well_formed);
         assert_eq!(blocked.blocker.as_deref(), Some("API key"));
     }
 }

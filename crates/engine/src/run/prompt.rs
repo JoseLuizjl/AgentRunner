@@ -7,6 +7,7 @@ use crate::context::ContextPacket;
 use crate::report::RESULT_FENCE;
 
 pub struct PromptInputs<'a> {
+    pub continuation: Option<&'a str>,
     pub project: &'a Project,
     pub task: &'a Task,
     pub packet: &'a ContextPacket,
@@ -31,6 +32,14 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
             "This is attempt {} of {}.\n",
             inputs.attempt, task.max_attempts
         );
+    }
+    if let Some(continuation) = inputs.continuation {
+        let _ = writeln!(
+            out,
+            "### Continuing earlier work\n\n{}",
+            continuation.trim()
+        );
+        out.push('\n');
     }
     if let Some(description) = &task.description {
         let _ = writeln!(out, "{}\n", description.trim());
@@ -106,9 +115,13 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
     let _ = writeln!(out, "```{RESULT_FENCE}");
     let _ = writeln!(
         out,
-        "{{\"status\": \"completed\" | \"blocked\" | \"failed\", \"summary\": \"what you changed and how you checked it\", \"blocker\": \"required when blocked\", \"follow_up\": [\"optional new task titles\"]}}"
+        "{{\"status\": \"completed\" | \"partial\" | \"blocked\" | \"failed\", \"summary\": \"what you changed and how you checked it\", \"blocker\": \"required when blocked\", \"follow_up\": [\"optional new task titles\"]}}"
     );
     let _ = writeln!(out, "```");
+    let _ = writeln!(
+        out,
+        "\nUse \"partial\" when you made real progress but cannot finish in this session (for example when you are running out of context or time); summarize what is done and what remains. Agent Runner continues the task in a new session from the current state of the repository."
+    );
     out
 }
 
@@ -154,6 +167,7 @@ mod tests {
             source_refs: vec![],
             attempts: 1,
             max_attempts: 3,
+            continuations: 0,
             not_before: None,
             blocked_reason: None,
             lease_owner: None,
@@ -177,6 +191,7 @@ mod tests {
             required: true,
         }];
         let prompt = build_task_prompt(&PromptInputs {
+            continuation: Some("Earlier session stopped after adding the form."),
             project: &project,
             task: &task,
             packet: &packet,
@@ -190,5 +205,7 @@ mod tests {
         assert!(prompt.contains("`cargo test`"));
         assert!(prompt.contains("```agent-runner-result"));
         assert!(prompt.contains("Do not commit"));
+        assert!(prompt.contains("Continuing earlier work"));
+        assert!(prompt.contains("\"partial\""));
     }
 }

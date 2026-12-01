@@ -24,18 +24,20 @@ pub struct RunDefaults {
     pub fallback_providers: Vec<String>,
     pub max_usage_limit_waits: u32,
     pub auto_resume_after_restart: bool,
+    pub max_auto_resumes: u32,
 }
 
 impl Default for RunDefaults {
     fn default() -> Self {
         RunDefaults {
-            max_iterations: 50,
+            max_iterations: 0,
             max_consecutive_no_progress: 3,
-            session_timeout_minutes: 60,
+            session_timeout_minutes: 90,
             allow_provider_fallback: false,
             fallback_providers: Vec::new(),
-            max_usage_limit_waits: 6,
-            auto_resume_after_restart: false,
+            max_usage_limit_waits: 12,
+            auto_resume_after_restart: true,
+            max_auto_resumes: 3,
         }
     }
 }

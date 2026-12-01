@@ -98,6 +98,7 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
         iterations: row.get("iterations")?,
         tasks_completed: row.get("tasks_completed")?,
         consecutive_no_progress: row.get("consecutive_no_progress")?,
+        auto_resumes: row.get("auto_resumes")?,
         owner_pid: row.get("owner_pid")?,
         heartbeat_at: optional_timestamp(row, "heartbeat_at")?,
         resume_at: optional_timestamp(row, "resume_at")?,
@@ -272,6 +273,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_run_auto_resumes(&mut self, id: &str, auto_resumes: u32) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE runs SET auto_resumes = ?2 WHERE id = ?1",
+            params![id, auto_resumes],
+        )?;
+        Ok(())
+    }
+
     pub fn finish_run(
         &mut self,
         id: &str,
@@ -320,15 +329,19 @@ impl Store {
         Ok(())
     }
 
-    pub fn due_runs(&self, now: DateTime<Utc>, include_interrupted: bool) -> StoreResult<Vec<Run>> {
+    pub fn due_runs(
+        &self,
+        now: DateTime<Utc>,
+        max_auto_resumes: Option<u32>,
+    ) -> StoreResult<Vec<Run>> {
         let mut statement = self.conn().prepare(
             "SELECT * FROM runs WHERE stop_requested = 0 AND (status = 'queued'
                 OR (status = 'waiting' AND (resume_at IS NULL OR resume_at <= ?1))
-                OR (?2 AND status = 'interrupted'))
+                OR (?2 IS NOT NULL AND status = 'interrupted' AND auto_resumes < ?2))
              ORDER BY created_at",
         )?;
         let rows = statement.query_map(
-            params![format_timestamp(now), include_interrupted],
+            params![format_timestamp(now), max_auto_resumes],
             run_from_row,
         )?;
         Ok(rows.collect::<Result<_, _>>()?)

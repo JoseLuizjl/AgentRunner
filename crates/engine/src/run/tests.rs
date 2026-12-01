@@ -25,7 +25,18 @@ enum Step {
     Limit {
         seconds: i64,
     },
+    LimitUnknown,
     Crash,
+    Partial {
+        file: &'static str,
+        contents: &'static str,
+    },
+    TimeoutWith {
+        file: &'static str,
+    },
+    SilentWith {
+        file: &'static str,
+    },
 }
 
 struct FakeAgent {
@@ -114,6 +125,15 @@ impl AgentExecutor for FakeAgent {
                 final_message: Some(report("blocked", reason)),
                 ..ExecutionOutcome::default()
             },
+            Step::SilentWith { file } => {
+                std::fs::write(request.cwd.join(file), "content").expect("write");
+                ExecutionOutcome {
+                    succeeded: true,
+                    final_message: Some("I'll continue with the next part.".into()),
+                    files_touched: vec![file.to_string()],
+                    ..ExecutionOutcome::default()
+                }
+            }
             Step::Silent => ExecutionOutcome {
                 succeeded: true,
                 final_message: Some("I looked around.".into()),
@@ -127,6 +147,35 @@ impl AgentExecutor for FakeAgent {
                 }),
                 ..ExecutionOutcome::default()
             },
+            Step::LimitUnknown => ExecutionOutcome {
+                failure: Some(Failure {
+                    kind: FailureKind::UsageLimit,
+                    message: "usage limit reached".into(),
+                    retry_at: None,
+                }),
+                ..ExecutionOutcome::default()
+            },
+            Step::Partial { file, contents } => {
+                std::fs::write(request.cwd.join(file), contents).expect("write");
+                ExecutionOutcome {
+                    succeeded: true,
+                    final_message: Some(report("partial", &format!("wrote {file}; more remains"))),
+                    files_touched: vec![file.to_string()],
+                    ..ExecutionOutcome::default()
+                }
+            }
+            Step::TimeoutWith { file } => {
+                std::fs::write(request.cwd.join(file), "content").expect("write");
+                ExecutionOutcome {
+                    failure: Some(Failure {
+                        kind: FailureKind::Timeout,
+                        message: "session exceeded its time limit".into(),
+                        retry_at: None,
+                    }),
+                    files_touched: vec![file.to_string()],
+                    ..ExecutionOutcome::default()
+                }
+            }
             Step::Crash => ExecutionOutcome {
                 failure: Some(Failure {
                     kind: FailureKind::Crash,
@@ -313,11 +362,17 @@ fn scenario_c_executes_dependent_tasks_with_verification_and_retry() {
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(task.completion_source, Some(CompletionSource::Verified));
     }
-    assert_eq!(h.store.task(schema).expect("task").attempts, 1);
+    let schema_task = h.store.task(schema).expect("task");
+    assert_eq!(
+        schema_task.attempts, 0,
+        "a session that made changes continues"
+    );
+    assert_eq!(schema_task.continuations, 1);
     assert_eq!(prompts.len(), 4);
     assert!(
-        prompts[1].contains("Previous attempts"),
-        "retry prompt must carry the failure"
+        prompts[1].contains("Continuing earlier work") && prompts[1].contains("broken.flag"),
+        "the continuation prompt must carry the failing gate: {}",
+        prompts[1]
     );
     assert!(prompts[0].contains("-1: Schema"));
     let verifications = h
@@ -411,10 +466,10 @@ fn usage_limit_detaches_into_waiting_state_for_the_daemon() {
     assert_eq!(run.status, RunStatus::Waiting);
     assert!(run.resume_at.is_some_and(|at| at > Utc::now()));
     assert_eq!(status(&h, task), TaskStatus::Pending);
-    assert!(h.store.due_runs(Utc::now(), false).expect("due").is_empty());
+    assert!(h.store.due_runs(Utc::now(), None).expect("due").is_empty());
     assert_eq!(
         h.store
-            .due_runs(Utc::now() + chrono::Duration::hours(2), false)
+            .due_runs(Utc::now() + chrono::Duration::hours(2), None)
             .expect("due")
             .len(),
         1
@@ -605,4 +660,229 @@ fn retries_keep_the_original_baseline_so_task_edits_still_count() {
     let (run, notices, _) = run_with(&mut h, agent, options, RunBudget::default());
     assert_eq!(status(&h, task), TaskStatus::Completed, "{notices:?}");
     assert_eq!(run.exit_reason, Some(ExitReason::ScopeComplete));
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("git");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_repository(root: &Path) {
+    git(root, &["init", "-q", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.com"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(root.join("a.txt"), "content").expect("write");
+    git(root, &["add", "a.txt"]);
+    git(root, &["commit", "-q", "-m", "initial"]);
+}
+
+#[test]
+fn partial_sessions_continue_the_same_task_until_it_is_done() {
+    let mut h = harness(vec![]);
+    let task = add_task(&mut h, "Large feature", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![
+        Step::Partial {
+            file: "part1.txt",
+            contents: "one",
+        },
+        Step::TimeoutWith { file: "part2.txt" },
+        Step::Complete {
+            file: "part3.txt",
+            remove: None,
+        },
+    ]);
+    let budget = RunBudget {
+        max_consecutive_no_progress: 1,
+        ..RunBudget::default()
+    };
+    let (run, notices, prompts) = run_with(&mut h, agent, DriveOptions::default(), budget);
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    assert_eq!(run.exit_reason, Some(ExitReason::ScopeComplete));
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.attempts, 0);
+    assert_eq!(task.continuations, 2);
+    assert_eq!(prompts.len(), 3);
+    assert!(
+        prompts[1].contains("wrote part1.txt; more remains"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[1].contains("part1.txt"));
+    assert!(
+        prompts[2].contains("ended early (timeout)"),
+        "{}",
+        prompts[2]
+    );
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|n| matches!(n, Notice::TaskContinued { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn continuations_are_bounded_and_then_count_as_attempts() {
+    let mut h = harness(vec![]);
+    let mut config = ProjectConfig::default();
+    config.execution.max_continuations = 1;
+    let hash = config.save(&h.root).expect("config");
+    h.store
+        .set_trusted_config_hash(h.project.id, Some(&hash))
+        .expect("trust");
+    let task = add_task(&mut h, "Endless", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![
+        Step::Partial {
+            file: "a.txt",
+            contents: "one",
+        },
+        Step::Partial {
+            file: "b.txt",
+            contents: "two",
+        },
+        Step::Partial {
+            file: "c.txt",
+            contents: "three",
+        },
+    ]);
+    let (run, notices, prompts) =
+        run_with(&mut h, agent, DriveOptions::default(), RunBudget::default());
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Failed, "{notices:?}");
+    assert_eq!(task.continuations, 1);
+    assert_eq!(task.attempts, 1);
+    assert_eq!(
+        prompts.len(),
+        2,
+        "no session runs after the limits are reached"
+    );
+    assert_eq!(run.exit_reason, Some(ExitReason::NoActionableTasks));
+}
+
+#[test]
+fn progress_is_measured_by_repository_content_not_claims() {
+    let mut h = harness(vec![]);
+    init_repository(&h.root);
+    let task = add_task(&mut h, "Needs real work", Priority::High, None, 2);
+    let agent = FakeAgent::new(vec![
+        Step::Partial {
+            file: "a.txt",
+            contents: "content",
+        },
+        Step::Partial {
+            file: "b.txt",
+            contents: "new",
+        },
+        Step::Complete {
+            file: "c.txt",
+            remove: None,
+        },
+    ]);
+    let options = DriveOptions {
+        retry_base: chrono::Duration::milliseconds(100),
+        ..DriveOptions::default()
+    };
+    let (run, notices, _) = run_with(&mut h, agent, options, RunBudget::default());
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(
+        task.attempts, 1,
+        "rewriting identical content is not progress"
+    );
+    assert_eq!(task.continuations, 1);
+}
+
+#[test]
+fn waits_with_a_stated_reset_never_exhaust_the_wait_budget() {
+    let mut h = harness(vec![]);
+    let task = add_task(&mut h, "Limited", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![
+        Step::Limit { seconds: 1 },
+        Step::Limit { seconds: 1 },
+        Step::Complete {
+            file: "done.txt",
+            remove: None,
+        },
+    ]);
+    let options = DriveOptions {
+        max_usage_limit_waits: 0,
+        ..DriveOptions::default()
+    };
+    let (run, notices, _) = run_with(&mut h, agent, options, RunBudget::default());
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    assert_eq!(status(&h, task), TaskStatus::Completed);
+}
+
+#[test]
+fn waits_without_a_stated_reset_are_bounded() {
+    let mut h = harness(vec![]);
+    let task = add_task(&mut h, "Limited", Priority::High, None, 1);
+    let options = DriveOptions {
+        max_usage_limit_waits: 0,
+        ..DriveOptions::default()
+    };
+    let (run, _, _) = run_with(
+        &mut h,
+        FakeAgent::new(vec![Step::LimitUnknown]),
+        options,
+        RunBudget::default(),
+    );
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.exit_reason, Some(ExitReason::UsageLimit));
+    assert_eq!(status(&h, task), TaskStatus::Pending);
+    assert_eq!(h.store.task(task).expect("task").attempts, 0);
+}
+
+#[test]
+fn interrupted_runs_are_resumed_a_bounded_number_of_times() {
+    let mut h = harness(vec![]);
+    let request = RunRequest {
+        provider: "fake".into(),
+        scope: RunScope::default(),
+        budget: RunBudget::default(),
+        workflow: "default".into(),
+        allow_provider_fallback: false,
+    };
+    let run = create_run(&mut h.store, &h.project, &request).expect("run");
+    assert!(h.store.claim_run(&run.id, 1, Utc::now()).expect("claim"));
+    h.store
+        .mark_stale_runs_interrupted(Utc::now() + chrono::Duration::minutes(1))
+        .expect("interrupt");
+    assert_eq!(h.store.due_runs(Utc::now(), None).expect("due").len(), 0);
+    assert_eq!(h.store.due_runs(Utc::now(), Some(3)).expect("due").len(), 1);
+    h.store.set_run_auto_resumes(&run.id, 3).expect("count");
+    assert_eq!(h.store.due_runs(Utc::now(), Some(3)).expect("due").len(), 0);
+}
+
+#[test]
+fn sessions_that_stop_without_a_report_are_continued_not_completed() {
+    let mut h = harness(vec![]);
+    let task = add_task(&mut h, "Unreported", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![
+        Step::SilentWith { file: "half.txt" },
+        Step::Complete {
+            file: "rest.txt",
+            remove: None,
+        },
+    ]);
+    let (run, notices, _) = run_with(&mut h, agent, DriveOptions::default(), RunBudget::default());
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.continuations, 1);
+    assert_eq!(
+        task.completion_source,
+        Some(CompletionSource::AgentReported)
+    );
 }

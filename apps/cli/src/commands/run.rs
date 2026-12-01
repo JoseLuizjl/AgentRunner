@@ -60,7 +60,7 @@ pub fn drive_options(
 
 fn budget(config: &AppConfig, execution: &ExecutionArgs) -> RunBudget {
     RunBudget {
-        max_iterations: Some(config.runs.max_iterations),
+        max_iterations: (config.runs.max_iterations > 0).then_some(config.runs.max_iterations),
         max_tasks: None,
         max_minutes: None,
         max_consecutive_no_progress: config.runs.max_consecutive_no_progress,
@@ -139,6 +139,15 @@ pub fn render_notice(notice: &Notice, style: &Style) -> String {
             format!("{label} {key}: {reason}")
         }
         Notice::TaskBlocked { key, reason } => format!("{} {key}: {reason}", style.red("blocked")),
+        Notice::TaskContinued {
+            key,
+            reason,
+            session,
+            limit,
+        } => format!(
+            "{} {key} in session {session}/{limit}: {reason}",
+            style.yellow("continuing")
+        ),
         Notice::Waiting {
             until,
             reason,
@@ -373,8 +382,7 @@ pub fn mode(app: &mut App, mode: Mode, args: ModeArgs, design: Option<String>) -
     let provider = resolve_provider(app, &project, args.execution.provider.as_deref())?;
     agent_runner_providers::resolve(&provider, &app.config)
         .map_err(|error| CliError::unavailable(error.to_string()))?;
-    let mut budget = budget(&app.config, &args.execution);
-    budget.max_iterations = Some(created.max_attempts + 1);
+    let budget = budget(&app.config, &args.execution);
     let request = RunRequest {
         provider,
         scope: RunScope {
