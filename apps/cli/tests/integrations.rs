@@ -70,7 +70,7 @@ fn mcp_server_speaks_json_rpc_and_enforces_verification() {
     sandbox
         .cmd()
         .current_dir(&root)
-        .args(["project", "trust"])
+        .args(["project", "trust", "--yes"])
         .assert()
         .success();
     let complete = requests(&[
@@ -157,7 +157,7 @@ fn mcp_cannot_change_tasks_owned_by_a_run() {
     sandbox
         .cmd()
         .current_dir(&root)
-        .args(["project", "trust"])
+        .args(["project", "trust", "--yes"])
         .assert()
         .success();
     sandbox.json(&["--project", "app", "task", "add", "Wire the parser"]);

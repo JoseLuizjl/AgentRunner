@@ -318,9 +318,13 @@ pub enum ProjectCommand {
         )]
         profiles: Vec<String>,
     },
-    #[command(about = "Approve the commands in .agent-runner/project.toml for execution")]
+    #[command(
+        about = "Show the commands in .agent-runner/project.toml and approve them with --yes"
+    )]
     Trust {
-        #[arg(long, help = "Revoke trust instead")]
+        #[arg(long, help = "Record the current file content as trusted")]
+        yes: bool,
+        #[arg(long, help = "Revoke trust instead", conflicts_with = "yes")]
         revoke: bool,
     },
     #[command(

@@ -67,7 +67,7 @@ fn start_runs_tasks_through_a_command_provider_and_verifies_them() {
     let sandbox = Sandbox::new();
     let root = configure(&sandbox);
     json_in(&sandbox, &root, &["init"]);
-    json_in(&sandbox, &root, &["project", "trust"]);
+    json_in(&sandbox, &root, &["project", "trust", "--yes"]);
     let first = json_in(&sandbox, &root, &["task", "add", "Create output"]);
     json_in(
         &sandbox,
@@ -108,7 +108,7 @@ fn scenario_i_fix_command_handles_a_small_request_without_planning_overhead() {
     let sandbox = Sandbox::new();
     let root = configure(&sandbox);
     json_in(&sandbox, &root, &["init"]);
-    json_in(&sandbox, &root, &["project", "trust"]);
+    json_in(&sandbox, &root, &["project", "trust", "--yes"]);
     let finished = json_in(
         &sandbox,
         &root,
@@ -139,7 +139,7 @@ fn detached_runs_finish_in_the_background() {
     let sandbox = Sandbox::new();
     let root = configure(&sandbox);
     json_in(&sandbox, &root, &["init"]);
-    json_in(&sandbox, &root, &["project", "trust"]);
+    json_in(&sandbox, &root, &["project", "trust", "--yes"]);
     json_in(&sandbox, &root, &["task", "add", "Background work"]);
     let started = json_in(&sandbox, &root, &["start", "--detach"]);
     let run_id = started["run"]["id"].as_str().expect("id").to_string();
@@ -192,7 +192,7 @@ fn daemon_executes_queued_runs() {
     let sandbox = Sandbox::new();
     let root = configure(&sandbox);
     json_in(&sandbox, &root, &["init"]);
-    json_in(&sandbox, &root, &["project", "trust"]);
+    json_in(&sandbox, &root, &["project", "trust", "--yes"]);
     json_in(&sandbox, &root, &["task", "add", "Queued work"]);
     let queued = json_in(&sandbox, &root, &["start", "--queue"]);
     assert_eq!(queued["run"]["status"], "queued");

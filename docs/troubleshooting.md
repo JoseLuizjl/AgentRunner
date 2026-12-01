@@ -4,7 +4,7 @@ Start with `agent-runner doctor` and `agent-runner provider doctor <name>`.
 
 **"... is not inside a registered project"** (exit code 3). Run `agent-runner project add .` or pass `--project <slug>`.
 
-**A run stops with `permission_required`.** `.agent-runner/project.toml` changed since you trusted it, or was never trusted. Review it, then run `agent-runner project trust`.
+**A run stops with `permission_required`.** `.agent-runner/project.toml` changed since you trusted it, or was never trusted. Run `agent-runner project trust` to see its commands, then `agent-runner project trust --yes` if you approve them.
 
 **A run stops with `authentication_required`.** Sign in with the provider's own CLI (`claude auth login`, `codex login`), then `agent-runner resume`.
 

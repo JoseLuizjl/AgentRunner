@@ -83,10 +83,9 @@ required = false              # reported, but does not block completion
 
 Verification commands are shell commands from a file that lives in the repository, so a cloned project could contain anything. Agent Runner stores a hash of the file's content when you trust it and refuses to run its commands after any change:
 
-Read `.agent-runner/project.toml` before trusting it; `project trust` records the current content as trusted immediately.
-
 ```sh
-agent-runner project trust          # trust the file as it is now
+agent-runner project trust          # show the commands and the content hash; changes nothing
+agent-runner project trust --yes    # trust the file exactly as it is now
 agent-runner project trust --revoke
 ```
 
