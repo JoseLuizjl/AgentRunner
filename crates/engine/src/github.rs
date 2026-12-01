@@ -126,20 +126,39 @@ pub struct SyncReport {
     pub failed: Vec<(Resource, String)>,
 }
 
+pub use agent_runner_discovery::sanitize_remote;
+
 pub fn parse_github_remote(url: &str) -> Option<String> {
-    let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
-    let path = if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
-        rest
-    } else if let Some((_, rest)) = trimmed.split_once("github.com/") {
-        rest
-    } else if let Some((_, rest)) = trimmed.split_once("github.com:") {
-        rest
-    } else {
-        return None;
+    let trimmed = url.trim();
+    let (authority_and_path, scp_like) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => {
+            if !matches!(scheme, "https" | "http" | "ssh" | "git") {
+                return None;
+            }
+            (rest, false)
+        }
+        None => (trimmed, true),
     };
+    let (host_part, path) = if scp_like {
+        authority_and_path.split_once(':')?
+    } else {
+        authority_and_path.split_once('/')?
+    };
+    let host = host_part
+        .rsplit_once('@')
+        .map_or(host_part, |(_, host)| host);
+    let host = host.split_once(':').map_or(host, |(name, _)| name);
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("www.github.com") {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
     let mut parts = path.split('/').filter(|part| !part.is_empty());
     let owner = parts.next()?;
     let name = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
     let valid = |text: &str| {
         !text.is_empty()
             && text
@@ -157,7 +176,10 @@ pub fn repository_for(project: &Project) -> EngineResult<String> {
         .remote_url("origin")
         .ok_or_else(|| EngineError::NotFound("the repository has no 'origin' remote".into()))?;
     parse_github_remote(&remote).ok_or_else(|| {
-        EngineError::NotFound(format!("origin ({remote}) is not a GitHub repository"))
+        EngineError::NotFound(format!(
+            "origin ({}) is not a GitHub repository",
+            sanitize_remote(&remote)
+        ))
     })
 }
 
@@ -175,33 +197,35 @@ fn gh(args: &[String]) -> EngineResult<String> {
     if output.success() {
         return Ok(output.stdout);
     }
-    let message = agent_runner_core::text::redact_secrets(output.combined().trim());
+    Err(classify_failure(&agent_runner_core::text::redact_secrets(
+        output.combined().trim(),
+    )))
+}
+
+fn classify_failure(message: &str) -> EngineError {
     let lower = message.to_ascii_lowercase();
     if lower.contains("gh auth login")
         || lower.contains("not logged")
         || lower.contains("authentication")
     {
-        return Err(EngineError::PermissionRequired(format!(
+        return EngineError::PermissionRequired(format!(
             "GitHub CLI is not authenticated: {message}"
-        )));
+        ));
+    }
+    if lower.contains("could not resolve to a repository")
+        || lower.contains("http 404")
+        || lower.contains("not found")
+    {
+        return EngineError::NotFound(format!("repository not found or access denied: {message}"));
     }
     if lower.contains("could not resolve")
         || lower.contains("error connecting")
         || lower.contains("timeout")
+        || lower.contains("timed out")
     {
-        return Err(EngineError::Unavailable(format!(
-            "GitHub is not reachable: {message}"
-        )));
+        return EngineError::Unavailable(format!("GitHub is not reachable: {message}"));
     }
-    if lower.contains("not found")
-        || lower.contains("http 404")
-        || lower.contains("could not resolve to a repository")
-    {
-        return Err(EngineError::NotFound(format!(
-            "repository not found or access denied: {message}"
-        )));
-    }
-    Err(EngineError::Unavailable(message))
+    EngineError::Unavailable(message.to_string())
 }
 
 pub fn auth_status() -> EngineResult<String> {
@@ -313,5 +337,36 @@ mod tests {
             parse_github_remote("https://github.com/acme/app;rm -rf"),
             None
         );
+        for url in [
+            "https://notgithub.com/acme/app.git",
+            "https://evil.example/github.com/acme/app",
+            "git@evil.example:github.com/acme/app.git",
+            "file:///srv/github.com/acme/app",
+            "https://github.com/acme/app/tree/main",
+        ] {
+            assert_eq!(parse_github_remote(url), None, "{url}");
+        }
+        assert_eq!(
+            parse_github_remote("https://user:token@github.com/acme/app.git").as_deref(),
+            Some("acme/app")
+        );
+        assert_eq!(
+            parse_github_remote("ssh://git@github.com:22/acme/app.git").as_deref(),
+            Some("acme/app")
+        );
+    }
+
+    #[test]
+    fn missing_repositories_are_not_reported_as_network_failures() {
+        let missing = classify_failure(
+            "GraphQL: Could not resolve to a Repository with the name 'acme/gone'. (repository)",
+        );
+        assert!(matches!(missing, EngineError::NotFound(_)), "{missing}");
+        let offline = classify_failure("error connecting to api.github.com");
+        assert!(matches!(offline, EngineError::Unavailable(_)), "{offline}");
+        let dns = classify_failure("dial tcp: lookup api.github.com: could not resolve host");
+        assert!(matches!(dns, EngineError::Unavailable(_)), "{dns}");
+        let auth = classify_failure("To get started with GitHub CLI, please run:  gh auth login");
+        assert!(matches!(auth, EngineError::PermissionRequired(_)), "{auth}");
     }
 }

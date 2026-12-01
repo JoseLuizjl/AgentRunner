@@ -57,7 +57,7 @@ pub fn run(app: &mut App, command: RepoCommand) -> CliResult {
                 let status = git
                     .status()
                     .map_err(|error| CliError::failure(error.to_string()))?;
-                entries.push(json!({ "repository": label, "status": status, "remote": git.remote_url("origin") }));
+                entries.push(json!({ "repository": label, "status": status, "remote": git.remote_url("origin").map(|url| agent_runner_engine::github::sanitize_remote(&url)) }));
             }
             app.out.emit(&entries, |style| {
                 let mut lines = Vec::new();
