@@ -55,6 +55,18 @@ pub fn classify_text(text: &str, now: DateTime<Utc>) -> Option<Failure> {
     let lower = text.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
     let kind = if has(&[
+        "prompt is too long",
+        "context window",
+        "context length",
+        "maximum context",
+        "context_length_exceeded",
+        "input is too long",
+        "conversation is too long",
+        "error_max_turns",
+        "maximum number of turns",
+    ]) {
+        FailureKind::ContextExhausted
+    } else if has(&[
         "usage limit",
         "quota",
         "limit reached",
@@ -151,6 +163,9 @@ pub fn classify_text(text: &str, now: DateTime<Utc>) -> Option<Failure> {
                 "unexpected argument",
                 "quota",
                 "credit",
+                "context",
+                "too long",
+                "turns",
             ]
             .iter()
             .any(|needle| lower.contains(needle))
@@ -196,6 +211,18 @@ mod tests {
             (
                 "error: unexpected argument '--json' found",
                 FailureKind::Unsupported,
+            ),
+            (
+                "API Error: 400 prompt is too long: 210000 tokens > 200000 maximum",
+                FailureKind::ContextExhausted,
+            ),
+            (
+                "Codex ran out of room in the model's context window",
+                FailureKind::ContextExhausted,
+            ),
+            (
+                "Claude Code reported error_max_turns",
+                FailureKind::ContextExhausted,
             ),
         ];
         for (text, expected) in cases {

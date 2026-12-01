@@ -109,6 +109,7 @@ pub enum FailureKind {
     InvalidOutput,
     Crash,
     Timeout,
+    ContextExhausted,
     Cancelled,
     NotInstalled,
     Execution,
@@ -125,6 +126,10 @@ impl FailureKind {
         )
     }
 
+    pub fn ends_session_early(self) -> bool {
+        matches!(self, FailureKind::Timeout | FailureKind::ContextExhausted)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             FailureKind::UsageLimit => "usage_limit",
@@ -137,6 +142,7 @@ impl FailureKind {
             FailureKind::InvalidOutput => "invalid_output",
             FailureKind::Crash => "crash",
             FailureKind::Timeout => "timeout",
+            FailureKind::ContextExhausted => "context_exhausted",
             FailureKind::Cancelled => "cancelled",
             FailureKind::NotInstalled => "not_installed",
             FailureKind::Execution => "execution",
