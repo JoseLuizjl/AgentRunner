@@ -26,7 +26,7 @@ For each iteration Agent Runner:
 | `blocked` | any | not run | `blocked` with the agent's reason |
 | `failed` | any | not run | failed attempt |
 
-`execution.require_changes = true` additionally fails attempts that change nothing.
+Without verification commands, completion rests on the agent's report and is labeled `agent_reported` rather than `verified`. Configure and trust verification commands to get independently verified completion. `execution.require_changes = true` additionally fails attempts that change nothing.
 
 A failed attempt moves the task to `retrying` with a cooldown (30 seconds, doubling, at most 10 minutes) and records a failure memory that is included in the next attempt's prompt. When attempts are exhausted (`max_attempts`, default 3) the task becomes `failed`. Blocked and failed tasks never stop unrelated work; tasks that depend on them wait.
 

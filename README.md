@@ -12,7 +12,7 @@ Agent Runner replaces that loop with a persistent, verifiable unit of work: the 
 
 - Tasks have dependencies, priorities and acceptance criteria. A deterministic scheduler picks the next one.
 - Each task runs in a fresh agent session with a compact, token-budgeted context packet: the task, prerequisites, earlier failures and relevant project memory.
-- When the agent finishes, Agent Runner inspects the repository changes and runs your verification commands itself. An agent's claim never completes a task on its own.
+- When the agent finishes, Agent Runner inspects the repository changes and runs your trusted verification commands itself; with verification configured, a task completes only when they pass. Projects without verification commands fall back to the agent's own report, recorded separately as `agent_reported` (see [how a task completes](docs/autonomous-runs.md#how-a-task-completes)).
 - Failures are retried with the failure output in the next prompt. Usage limits pause the run until the provider resets, without consuming attempts. Crashes are recovered from durable state.
 
 ## What it is not
