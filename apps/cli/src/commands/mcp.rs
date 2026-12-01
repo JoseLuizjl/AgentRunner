@@ -3,7 +3,9 @@ use std::path::Path;
 
 use agent_runner_config::normalize_path;
 use agent_runner_core::text::normalized_hash;
-use agent_runner_core::{CompletionSource, MemoryKind, Project, Provenance, RunScope, TaskStatus};
+use agent_runner_core::{
+    CompletionSource, MemoryKind, Project, Provenance, RunScope, Task, TaskStatus,
+};
 use agent_runner_engine::verification::{self, VerificationContext};
 use agent_runner_engine::{knowledge, organizer};
 use agent_runner_process::CancelFlag;
@@ -62,6 +64,18 @@ fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
 
 fn required<'a>(args: &'a Value, name: &str) -> CliResult<&'a str> {
     arg(args, name).ok_or_else(|| CliError::invalid(format!("missing required argument '{name}'")))
+}
+
+fn ensure_not_run_owned(task: &Task) -> CliResult<()> {
+    let run_owned = task.lease_is_live(chrono::Utc::now())
+        && !matches!(task.lease_owner.as_deref(), Some("agent-session" | "user"));
+    if run_owned {
+        return Err(CliError::invalid(format!(
+            "{} is being worked on by an Agent Runner run, which verifies and records its outcome; report your result instead",
+            task.key
+        )));
+    }
+    Ok(())
 }
 
 fn resolve(app: &mut App, args: &Value, cwd: &Path) -> CliResult<Project> {
@@ -141,6 +155,7 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
         "task_block" => {
             let task = organizer::resolve_task(store, &project, required(args, "key")?)?;
             let reason = required(args, "reason")?;
+            ensure_not_run_owned(&task)?;
             let task = store.transition_task(
                 task.id,
                 TaskStatus::Blocked,
@@ -153,6 +168,7 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
         }
         "task_complete" => {
             let task = organizer::resolve_task(store, &project, required(args, "key")?)?;
+            ensure_not_run_owned(&task)?;
             let gates = verification::trusted_commands(store, &project)?;
             if gates.is_empty() {
                 return Err(CliError::invalid(

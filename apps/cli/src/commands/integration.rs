@@ -66,17 +66,36 @@ fn hook_command(exe: &str) -> String {
     format!("\"{exe}\" hook claude")
 }
 
+fn is_our_command(hook: &Value) -> bool {
+    hook.get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|c| c.contains("agent-runner") && c.ends_with("hook claude"))
+}
+
 fn is_our_hook(entry: &Value) -> bool {
     entry
         .get("hooks")
         .and_then(Value::as_array)
-        .is_some_and(|hooks| {
-            hooks.iter().any(|hook| {
-                hook.get("command")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| c.contains("agent-runner") && c.ends_with("hook claude"))
-            })
-        })
+        .is_some_and(|hooks| hooks.iter().any(is_our_command))
+}
+
+fn strip_our_commands(list: &mut Vec<Value>) -> bool {
+    let mut changed = false;
+    for entry in list.iter_mut() {
+        if let Some(hooks) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
+            let before = hooks.len();
+            hooks.retain(|hook| !is_our_command(hook));
+            changed |= hooks.len() != before;
+        }
+    }
+    let before = list.len();
+    list.retain(|entry| {
+        entry
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_none_or(|hooks| !hooks.is_empty())
+    });
+    changed || list.len() != before
 }
 
 pub fn add_hooks(settings: &Value, command: &str) -> (Value, bool) {
@@ -112,9 +131,7 @@ pub fn remove_hooks(settings: &Value) -> (Value, bool) {
     if let Some(hooks) = settings.get_mut("hooks").and_then(Value::as_object_mut) {
         for event in HOOK_EVENTS {
             if let Some(list) = hooks.get_mut(*event).and_then(Value::as_array_mut) {
-                let before = list.len();
-                list.retain(|entry| !is_our_hook(entry));
-                changed |= list.len() != before;
+                changed |= strip_our_commands(list);
             }
         }
         hooks.retain(|_, value| value.as_array().is_none_or(|list| !list.is_empty()));
@@ -430,5 +447,23 @@ mod tests {
         let (removed, removed_changed) = remove_hooks(&installed);
         assert!(removed_changed);
         assert_eq!(removed, original);
+    }
+
+    #[test]
+    fn uninstall_keeps_other_commands_that_share_an_entry() {
+        let mixed = json!({
+            "hooks": { "SessionStart": [{ "matcher": "startup", "hooks": [
+                { "type": "command", "command": "other-tool start" },
+                { "type": "command", "command": "\"C:/bin/agent-runner.exe\" hook claude" }
+            ] }] }
+        });
+        let (removed, changed) = remove_hooks(&mixed);
+        assert!(changed);
+        assert_eq!(
+            removed,
+            json!({ "hooks": { "SessionStart": [{ "matcher": "startup", "hooks": [
+                { "type": "command", "command": "other-tool start" }
+            ] }] } })
+        );
     }
 }
