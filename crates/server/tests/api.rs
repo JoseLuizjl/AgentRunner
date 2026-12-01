@@ -210,3 +210,43 @@ async fn serves_project_views_from_the_store() {
         .expect("call");
     assert!(traversal.status().is_client_error());
 }
+
+#[tokio::test]
+async fn change_stream_reports_mutations_that_add_no_events() {
+    use futures_util::StreamExt;
+
+    let (_dir, state) = setup();
+    let database = state.database.clone();
+    let host = format!("127.0.0.1:{PORT}");
+    let response = router(state)
+        .oneshot(request(Method::GET, "/api/v1/events", &host, Some(TOKEN)))
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+
+    tokio::task::spawn_blocking(move || {
+        let mut store = Store::open(&database).expect("store");
+        let project = store.find_project("demo").expect("project");
+        assert_eq!(store.latest_event_id().expect("events"), 0);
+        store
+            .create_task(project.id, &NewTask::titled("Added from the CLI"))
+            .expect("task");
+    })
+    .await
+    .expect("mutate");
+
+    let received = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut text = String::new();
+        while let Some(chunk) = body.next().await {
+            text.push_str(&String::from_utf8_lossy(&chunk.expect("chunk")));
+            if text.contains("event: change") {
+                return text;
+            }
+        }
+        text
+    })
+    .await
+    .expect("a change notification within 10 seconds");
+    assert!(received.contains("event: change"), "{received}");
+}
