@@ -2,7 +2,9 @@
 
 ## Reporting a vulnerability
 
-Please do not describe vulnerabilities in public issues. Open an issue titled "Security contact request" without any details, and the maintainer will set up a private channel with you. Then share the version or commit, steps to reproduce, and the impact you observed.
+Report vulnerabilities privately through GitHub's [private vulnerability reporting](https://github.com/JoseLuizjl/AgentRunner/security/advisories/new) (Security tab → "Report a vulnerability"). Please do not describe vulnerabilities in public issues, pull requests or discussions.
+
+Include the version or commit, your operating system, steps to reproduce, and the impact you observed.
 
 You can expect an acknowledgement within a week. Fixes are released as soon as practical, and reporters are credited unless they prefer otherwise.
 
