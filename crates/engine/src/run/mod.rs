@@ -157,9 +157,17 @@ pub fn create_run(store: &mut Store, project: &Project, request: &RunRequest) ->
 }
 
 pub fn recover_stale_runs(store: &mut Store) -> EngineResult<Vec<Run>> {
-    let stale = store.mark_stale_runs_interrupted(Utc::now() - STALE_AFTER)?;
+    recover_runs_stale_before(store, Utc::now() - STALE_AFTER)
+}
+
+fn recover_runs_stale_before(
+    store: &mut Store,
+    stale_before: DateTime<Utc>,
+) -> EngineResult<Vec<Run>> {
+    let stale = store.mark_stale_runs_interrupted(stale_before)?;
     for run in &stale {
         let released = store.release_leases_owned_by(&run.id)?;
+        store.interrupt_open_sessions(&run.id)?;
         store.add_event(&NewEvent {
             project_id: Some(run.project_id),
             run_id: Some(run.id.clone()),

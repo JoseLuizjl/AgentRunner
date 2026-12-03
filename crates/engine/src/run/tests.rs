@@ -1006,3 +1006,45 @@ fn agents_receive_the_original_prompt_while_the_saved_copy_is_redacted() {
     let text = std::fs::read_to_string(directory.join(saved)).expect("read");
     assert!(!text.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
 }
+
+#[test]
+fn sessions_of_a_crashed_run_are_marked_interrupted() {
+    let mut h = harness(vec![]);
+    let request = RunRequest {
+        provider: "fake".into(),
+        scope: RunScope::default(),
+        budget: RunBudget::default(),
+        workflow: "default".into(),
+        allow_provider_fallback: false,
+    };
+    let run = create_run(&mut h.store, &h.project, &request).expect("run");
+    assert!(h.store.claim_run(&run.id, 1, Utc::now()).expect("claim"));
+    let session = h
+        .store
+        .create_session(&NewSession {
+            project_id: h.project.id,
+            run_id: Some(run.id.clone()),
+            task_id: None,
+            provider: "fake".into(),
+            model: None,
+            origin: SessionOrigin::AgentRunner,
+            objective: None,
+            attempt: 1,
+            log_path: None,
+            native_session_id: None,
+        })
+        .expect("session");
+    let recovered =
+        recover_runs_stale_before(&mut h.store, Utc::now() + chrono::Duration::minutes(1))
+            .expect("recover");
+    assert_eq!(recovered.len(), 1);
+    let session = h
+        .store
+        .list_sessions(Some(h.project.id), 10)
+        .expect("sessions")
+        .into_iter()
+        .find(|s| s.id == session.id)
+        .expect("session");
+    assert_eq!(session.status, SessionStatus::Interrupted);
+    assert!(session.ended_at.is_some());
+}
