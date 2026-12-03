@@ -332,7 +332,23 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
         let recently: Vec<Value> = recent
             .iter()
             .rev()
-            .filter(|e| matches!(e.kind.as_str(), "task.completed" | "task.attempt_failed" | "run.finished" | "run.waiting" | "session.ended" | "git.commit"))
+            .filter(|e| {
+                matches!(
+                    e.kind.as_str(),
+                    "task.completed"
+                        | "task.attempt_failed"
+                        | "task.blocked"
+                        | "task.continued"
+                        | "run.started"
+                        | "run.finished"
+                        | "run.waiting"
+                        | "run.interrupted"
+                        | "run.auto_resumed"
+                        | "provider.fallback"
+                        | "session.ended"
+                        | "git.commit"
+                )
+            })
             .take(6)
             .map(|e| json!({ "kind": e.kind, "message": e.message, "at": e.created_at }))
             .collect();
@@ -344,6 +360,13 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
         let failing_checks = latest_by_gate.values().filter(|passed| !**passed).count();
         let repositories = store.list_components(project.id)?.iter().filter(|c| matches!(c.kind, ComponentKind::Repository | ComponentKind::Worktree)).count();
         let documents = store.list_documents(project.id, None)?.len();
+        let (gates, gates_trusted) = match agent_runner_config::ProjectConfig::load(Path::new(&project.root_path)) {
+            Ok((config, Some(hash))) => {
+                let trusted = store.trusted_config_hash(project.id)?.as_deref() == Some(hash.as_str());
+                (config.verify.len(), trusted)
+            }
+            _ => (0, false),
+        };
         let tokens: u64 = store
             .list_sessions(Some(project.id), 10_000)?
             .iter()
@@ -358,7 +381,7 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
             "working": working,
             "next": next,
             "recently": recently,
-            "about": { "checks": latest_by_gate.len(), "failing_checks": failing_checks, "repositories": repositories, "documents": documents, "tokens": tokens, "sessions": sessions.len() },
+            "about": { "gates": gates, "gates_trusted": gates_trusted, "checks": latest_by_gate.len(), "failing_checks": failing_checks, "repositories": repositories, "documents": documents, "tokens": tokens, "sessions": sessions.len() },
         }))
     })
     .await

@@ -50,7 +50,7 @@ export interface ProjectDetails {
   working: { key: string; title: string; status: string; attempt: number; provider: string | null; started_at: string | null }[];
   next: TaskRow[];
   recently: { kind: string; message: string; at: string }[];
-  about: { checks: number; failing_checks: number; repositories: number; documents: number; tokens: number; sessions: number };
+  about: { gates: number; gates_trusted: boolean; checks: number; failing_checks: number; repositories: number; documents: number; tokens: number; sessions: number };
 }
 
 export interface Session {

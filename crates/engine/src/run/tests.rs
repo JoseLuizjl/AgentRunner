@@ -500,6 +500,16 @@ fn blocked_tasks_do_not_stop_independent_work() {
     assert_eq!(status(&h, dependent), TaskStatus::Pending);
     assert_eq!(status(&h, independent), TaskStatus::Completed);
     assert_eq!(run.exit_reason, Some(ExitReason::NoActionableTasks));
+    let events = h
+        .store
+        .recent_events(Some(h.project.id), None, 50)
+        .expect("events");
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == "task.blocked" && e.task_id == Some(blocked)),
+        "blocking a task is recorded as an event"
+    );
 }
 
 #[test]
