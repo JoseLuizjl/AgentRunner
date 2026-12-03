@@ -951,3 +951,17 @@ fn claimed_completion_without_changes_is_not_marked_verified() {
         Some(CompletionSource::AgentReported)
     );
 }
+
+#[test]
+fn edits_to_files_that_were_already_dirty_count_as_work() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    std::fs::write(h.root.join("a.txt"), "edited before the run").expect("dirty");
+    let task = add_task(&mut h, "Finish the edit", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![Step::SilentWith { file: "a.txt" }]);
+    let (run, notices, _) = run_with(&mut h, agent, DriveOptions::default(), RunBudget::default());
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.completion_source, Some(CompletionSource::Verified));
+}
