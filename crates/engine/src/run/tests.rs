@@ -904,3 +904,34 @@ fn sessions_that_stop_without_a_report_are_continued_not_completed() {
         Some(CompletionSource::AgentReported)
     );
 }
+
+#[test]
+fn agents_receive_the_original_prompt_while_the_saved_copy_is_redacted() {
+    let mut h = harness(vec![]);
+    let mut task = NewTask::titled("Rotate the key");
+    task.description =
+        Some("Use token ghp_abcdefghijklmnopqrstuvwxyz0123456789 for the call".into());
+    let id = h.store.create_task(h.project.id, &task).expect("task").id;
+    let agent = FakeAgent::new(vec![Step::Complete {
+        file: "done.txt",
+        remove: None,
+    }]);
+    let (run, _, prompts) = run_with(&mut h, agent, DriveOptions::default(), RunBudget::default());
+    assert_eq!(status(&h, id), TaskStatus::Completed);
+    assert!(prompts[0].contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
+    let directory = h.paths.sessions_dir().join(short(&run.id));
+    let files: Vec<String> = std::fs::read_dir(&directory)
+        .expect("dir")
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
+        .collect();
+    assert!(
+        !files.iter().any(|f| f.ends_with(".input.md")),
+        "the agent input is removed: {files:?}"
+    );
+    let saved = files
+        .iter()
+        .find(|f| f.ends_with(".prompt.md"))
+        .expect("prompt file");
+    let text = std::fs::read_to_string(directory.join(saved)).expect("read");
+    assert!(!text.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
+}
