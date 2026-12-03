@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{EngineError, EngineResult};
 
 const MAX_ITEMS: usize = 2_000;
+const UNSTRUCTURED: &str = "no checklists, task tables, requirement or feature lists were found; use --agent <provider> to decompose unstructured text";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SpecMilestone {
@@ -274,6 +275,164 @@ fn extract_dependencies(text: &str) -> (Vec<String>, String) {
     (Vec::new(), text.to_string())
 }
 
+fn table_cells(line: &str) -> Option<Vec<String>> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('|') {
+        return None;
+    }
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                current.push('|');
+                chars.next();
+            }
+            '|' => cells.push(std::mem::take(&mut current).trim().to_string()),
+            _ => current.push(c),
+        }
+    }
+    if !current.trim().is_empty() {
+        cells.push(current.trim().to_string());
+    }
+    if cells.first().is_some_and(String::is_empty) {
+        cells.remove(0);
+    }
+    Some(cells)
+}
+
+fn is_separator_row(cells: &[String]) -> bool {
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            let cell = cell.trim().trim_matches(':');
+            !cell.is_empty() && cell.chars().all(|c| c == '-')
+        })
+}
+
+fn plain_text(cell: &str) -> String {
+    let mut out = String::new();
+    let mut rest = cell;
+    while let Some(start) = rest.find('[') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match (after.find("]("), after.find(']')) {
+            (Some(close), Some(first_close)) if close == first_close => {
+                out.push_str(&after[..close]);
+                let link = &after[close + 2..];
+                rest = link.find(')').map_or("", |end| &link[end + 1..]);
+            }
+            _ => {
+                out.push('[');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("**", "")
+        .replace('`', "")
+        .replace("<br>", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+struct TaskTable {
+    task: usize,
+    id: Option<usize>,
+    depends: Option<usize>,
+    acceptance: Option<usize>,
+    priority: Option<usize>,
+    status: Option<usize>,
+    details: Vec<(usize, String)>,
+    row_ids: HashMap<String, String>,
+    first_task: usize,
+}
+
+impl TaskTable {
+    fn from_header(header: &[String], first_task: usize) -> Option<TaskTable> {
+        let lower: Vec<String> = header
+            .iter()
+            .map(|cell| plain_text(cell).to_lowercase())
+            .collect();
+        let task = lower.iter().position(|cell| {
+            cell.starts_with("task") || cell == "title" || cell.starts_with("work item")
+        })?;
+        let find = |test: &dyn Fn(&str) -> bool| {
+            lower
+                .iter()
+                .enumerate()
+                .position(|(index, cell)| index != task && test(cell))
+        };
+        let id = find(&|cell| matches!(cell, "id" | "#" | "key" | "ref"));
+        let depends = find(&|cell| {
+            cell.contains("depend")
+                || cell.contains("prereq")
+                || cell.contains("blocked by")
+                || cell == "after"
+        });
+        let acceptance = find(&|cell| {
+            cell.contains("acceptance")
+                || cell.contains("definition of done")
+                || cell == "done when"
+        });
+        let priority = find(&|cell| cell.starts_with("priority"));
+        let status = find(&|cell| cell == "status" || cell == "state" || cell == "done");
+        let known = [Some(task), id, depends, acceptance, priority, status];
+        let details = header
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !known.contains(&Some(*index)))
+            .map(|(index, name)| (index, plain_text(name)))
+            .collect();
+        Some(TaskTable {
+            task,
+            id,
+            depends,
+            acceptance,
+            priority,
+            status,
+            details,
+            row_ids: HashMap::new(),
+            first_task,
+        })
+    }
+
+    fn finish(&self, spec: &mut ParsedSpec) {
+        for task in spec.tasks.iter_mut().skip(self.first_task) {
+            for dependency in task.depends_on.iter_mut() {
+                if let Some(local) = self.row_ids.get(&dependency.to_lowercase()) {
+                    *dependency = local.clone();
+                }
+            }
+        }
+    }
+}
+
+fn split_references(cell: &str) -> Vec<String> {
+    plain_text(cell)
+        .split([',', ';'])
+        .flat_map(|part| part.split(" and "))
+        .map(|part| part.trim().trim_end_matches('.').to_string())
+        .filter(|part| {
+            let lower = part.to_lowercase();
+            !part.is_empty()
+                && !matches!(
+                    lower.as_str(),
+                    "-" | "—" | "–" | "none" | "n/a" | "checkout" | "nothing"
+                )
+        })
+        .collect()
+}
+
+fn split_criteria(cell: &str) -> Vec<String> {
+    plain_text(cell)
+        .split(". ")
+        .map(|part| part.trim().trim_end_matches('.').to_string())
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
 pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
     let mut spec = ParsedSpec::default();
     let mut headings: Vec<(usize, String)> = Vec::new();
@@ -283,8 +442,21 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
     let mut section_kind = "";
     let mut sections: Vec<(usize, &str)> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
+    let mut table: Option<TaskTable> = None;
+    let mut table_header: Option<Vec<String>> = None;
     for (index, line) in text.lines().enumerate() {
         let line_no = index + 1;
+        let cells = if fence.is_none() {
+            table_cells(line)
+        } else {
+            None
+        };
+        if cells.is_none() {
+            if let Some(finished) = table.take() {
+                finished.finish(&mut spec);
+            }
+            table_header = None;
+        }
         if let Some((marker, length)) = fence_marker(line) {
             match fence {
                 None => {
@@ -303,6 +475,90 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
             }
         }
         if fence.is_some() {
+            continue;
+        }
+        if let Some(cells) = cells {
+            if let Some(header) = table_header.take()
+                && is_separator_row(&cells)
+            {
+                table = TaskTable::from_header(&header, spec.tasks.len());
+                continue;
+            }
+            let Some(active) = table.as_mut() else {
+                table_header = Some(cells);
+                continue;
+            };
+            let cell = |index: Option<usize>| {
+                index
+                    .and_then(|i| cells.get(i))
+                    .map(|c| plain_text(c))
+                    .filter(|c| !c.is_empty())
+            };
+            let Some(task_text) = cell(Some(active.task)) else {
+                continue;
+            };
+            let row_id = cell(active.id);
+            let heading_path = headings
+                .iter()
+                .map(|(_, t)| t.as_str())
+                .collect::<Vec<_>>()
+                .join(" > ");
+            let title = match &row_id {
+                Some(id) => format!("{id}: {task_text}"),
+                None => task_text.clone(),
+            };
+            let mut description = Vec::new();
+            if !heading_path.is_empty() {
+                description.push(format!("From: {heading_path}"));
+            }
+            if title.chars().count() > 160 {
+                description.push(task_text.clone());
+            }
+            for (index, name) in &active.details {
+                if let Some(value) = cell(Some(*index)) {
+                    description.push(format!("{name}: {value}"));
+                }
+            }
+            let priority = cell(active.priority)
+                .map(|p| extract_priority(&format!("({})", p.to_lowercase())).0)
+                .unwrap_or(Priority::Medium);
+            let completed = cell(active.status).is_some_and(|s| {
+                matches!(
+                    s.to_lowercase().as_str(),
+                    "done" | "complete" | "completed" | "x" | "✓" | "✅"
+                )
+            });
+            let local_id = format!("t{}", spec.tasks.len() + 1);
+            if let Some(id) = &row_id {
+                active.row_ids.insert(id.to_lowercase(), local_id.clone());
+            }
+            let identity_key = row_id.clone().unwrap_or_else(|| task_text.clone());
+            let acceptance_criteria = active
+                .acceptance
+                .and_then(|i| cells.get(i))
+                .map(|c| split_criteria(c))
+                .unwrap_or_default();
+            let depends_on = active
+                .depends
+                .and_then(|i| cells.get(i))
+                .map(|c| split_references(c))
+                .unwrap_or_default();
+            spec.tasks.push(SpecTask {
+                local_id,
+                title: title.chars().take(160).collect(),
+                description: (!description.is_empty()).then(|| description.join("\n")),
+                priority,
+                completed,
+                acceptance_criteria,
+                depends_on,
+                milestone: current_milestone.clone(),
+                labels: Vec::new(),
+                source_ref: format!("{source}:{line_no}"),
+                identity: normalized_hash(&format!(
+                    "{source}\n{heading_path}\ntable\n{identity_key}"
+                )),
+            });
+            last_task = None;
             continue;
         }
         if let Some((level, title)) = heading(line) {
@@ -398,10 +654,11 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
             break;
         }
     }
+    if let Some(finished) = table.take() {
+        finished.finish(&mut spec);
+    }
     if spec.tasks.is_empty() && spec.requirements.is_empty() && spec.features.is_empty() {
-        spec.warnings.push(format!(
-            "{source}: no checklists, requirement or feature lists were found; use --agent <provider> to decompose unstructured text"
-        ));
+        spec.warnings.push(format!("{source}: {UNSTRUCTURED}"));
     }
     spec
 }
@@ -437,6 +694,26 @@ pub fn merge(specs: Vec<ParsedSpec>) -> ParsedSpec {
         merged.features.extend(spec.features);
         merged.requirements.extend(spec.requirements);
         merged.warnings.extend(spec.warnings);
+    }
+    let suffix = format!(": {UNSTRUCTURED}");
+    let (unstructured, other): (Vec<String>, Vec<String>) = merged
+        .warnings
+        .into_iter()
+        .partition(|warning| warning.ends_with(&suffix));
+    merged.warnings = other;
+    if unstructured.len() > 3 {
+        let names: Vec<&str> = unstructured
+            .iter()
+            .take(3)
+            .map(|warning| warning.trim_end_matches(&suffix))
+            .collect();
+        merged.warnings.push(format!(
+            "{} files had nothing structured to import (for example {}); use --agent <provider> to decompose unstructured text",
+            unstructured.len(),
+            names.join(", ")
+        ));
+    } else {
+        merged.warnings.extend(unstructured);
     }
     merged
 }
@@ -1122,5 +1399,57 @@ mod tests {
         assert_eq!(requirements, vec!["Encrypt stored credentials"]);
         let tasks: Vec<&str> = spec.tasks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(tasks, vec!["Real task"]);
+    }
+
+    #[test]
+    fn imports_task_tables_with_ids_dependencies_and_acceptance() {
+        let text = "## Stages\n\n| Stage | Estimate | Work packages |\n|---|---:|---|\n| 0. Baseline | 2-4 | B0, B1 |\n\n## Issue-ready near-term backlog\n\n| ID | Task, subtasks and scope | Depends on | Acceptance | Effort |\n|---|---|---|---|---:|\n| B0 | Pin configure inputs and archive `CTest` outcomes | checkout | Rebuild from empty caches. Attach toolchain hashes | 3-6 days |\n| B1 | Parse candidate scene, validate IDs | B0 | Malformed object leaves state identical | 6-15 days |\n| G3 | One bootstrap for [Play](docs/play.md) and standalone | G1, B1 | Edit world remains unchanged | 15-30 days |\n\n| Risk | Severity |\n|---|---|\n| Scene corruption | Critical |\n";
+        let spec = parse_markdown("roadmap.md", text);
+        let titles: Vec<&str> = spec.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "B0: Pin configure inputs and archive CTest outcomes",
+                "B1: Parse candidate scene, validate IDs",
+                "G3: One bootstrap for Play and standalone",
+            ]
+        );
+        assert!(
+            spec.tasks[0].depends_on.is_empty(),
+            "checkout is not a task"
+        );
+        assert_eq!(
+            spec.tasks[0].acceptance_criteria,
+            vec!["Rebuild from empty caches", "Attach toolchain hashes"]
+        );
+        assert_eq!(
+            spec.tasks[1].depends_on,
+            vec![spec.tasks[0].local_id.clone()]
+        );
+        assert_eq!(
+            spec.tasks[2].depends_on,
+            vec!["G1".to_string(), spec.tasks[1].local_id.clone()]
+        );
+        assert!(
+            spec.tasks[0]
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("Effort: 3-6 days"))
+        );
+        assert!(spec.requirements.is_empty() && spec.features.is_empty());
+    }
+
+    #[test]
+    fn directory_imports_summarize_unstructured_files() {
+        let mut specs: Vec<ParsedSpec> = (0..5)
+            .map(|i| parse_markdown(&format!("notes{i}.md"), "Just prose."))
+            .collect();
+        specs.push(parse_markdown("plan.md", "- [ ] Real task"));
+        let merged = merge(specs);
+        assert_eq!(merged.tasks.len(), 1);
+        assert_eq!(merged.warnings.len(), 1, "{:?}", merged.warnings);
+        assert!(merged.warnings[0].starts_with("5 files had nothing structured"));
+        let single = merge(vec![parse_markdown("one.md", "Prose.")]);
+        assert_eq!(single.warnings, vec![format!("one.md: {UNSTRUCTURED}")]);
     }
 }
