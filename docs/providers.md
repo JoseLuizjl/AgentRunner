@@ -1,35 +1,33 @@
 # Providers
 
-Agent Runner drives coding agents through their official command-line interfaces and their existing sign-in. It never reads credentials from undocumented locations, calls private endpoints or switches you to a paid API.
+A provider is the coding agent a run hands tasks to. Agent Runner starts the agent's own CLI with its existing sign-in; it never reads credentials, calls private endpoints or uses a paid API on your behalf.
 
 ```sh
 agent-runner provider list
 agent-runner provider doctor claude
 ```
 
+`provider doctor` shows whether the CLI is installed and signed in, its version, and which capabilities Agent Runner can use with it.
+
+Claude Code and Codex have built-in adapters and have both completed and verified real tasks end to end (Claude Code 2.1.332 and Codex 0.172.0). Any other agent with a command-line interface can be used through a command provider. Agents such as Gemini CLI, Aider or Cursor's CLI don't have built-in adapters yet.
+
 ## Claude Code
 
-Invocation: `claude -p --output-format stream-json --verbose --permission-mode <mode>` with the prompt on standard input.
+Agent Runner runs `claude -p --output-format stream-json --verbose --permission-mode <mode>` and sends the prompt on standard input.
 
-- Permission mode defaults to `acceptEdits` (file edits allowed, other tools need approval). The run's trusted verification commands are pre-approved with `--allowedTools "Bash(<command>)"` (and the `PowerShell(...)` form) so the agent can run exactly those checks. Set `providers.claude.permission_mode` to change the mode; read-only planning sessions use `plan`.
-- Events used: `system/init` (session id, model), assistant tool uses (commands, file edits), `rate_limit_event` (limit status and reset time), `result` (final message, token usage, cost estimate, errors).
-- Sign-in status comes from `claude auth status`.
+The permission mode defaults to `acceptEdits`, so the agent can edit files but needs approval for other tools. The run's verification commands are pre-approved through `--allowedTools` (both the `Bash(...)` and `PowerShell(...)` forms), which lets the agent run exactly those checks. Change the mode with `providers.claude.permission_mode`; planning sessions use `plan`, which is read-only.
 
-Validation: two dependent tasks on a sample project were completed by Claude Code 2.1.332 and verified by Agent Runner with `python -m unittest`, without manual prompts.
+From the event stream Agent Runner takes the session id and model, the commands and file edits, `rate_limit_event`s with their reset times, and the final result with token usage and a cost estimate. Sign-in status comes from `claude auth status`.
 
 ## Codex
 
-Invocation: `codex exec --sandbox <mode> --cd <project> --json --skip-git-repo-check -` with the prompt on standard input. The adapter can also resume a thread (`codex exec ... resume <thread>`), but the run loop currently starts a fresh session for every attempt and carries context through the prompt instead.
+Agent Runner runs `codex exec --sandbox <mode> --cd <project> --json --skip-git-repo-check -` with the prompt on standard input. The sandbox defaults to `workspace-write`; planning sessions use `read-only`. Change it with `providers.codex.sandbox`.
 
-- Sandbox defaults to `workspace-write`; read-only planning sessions use `read-only`. Set `providers.codex.sandbox` to change it.
-- Events used: `thread.started`, `item.completed` (agent messages, command executions, file changes, errors), `turn.completed` (token usage), `turn.failed` and `error`.
-- Sign-in status comes from `codex login status`. Codex does not report remaining quota; reset times are used only when an error message states one.
+From the event stream it takes the thread id, agent messages, executed commands, file changes, token usage and failures. Sign-in status comes from `codex login status`. Codex doesn't report remaining quota, so a reset time is only known when its error message states one.
 
-Validation: Codex 0.172.0 completed a task on a sample project (it wrote failing tests, implemented the function and reported completion); Agent Runner verified it with `python -m unittest` and recorded the thread id and provider-reported token usage. The event parser is also tested against a captured real `codex exec --json` stream.
+## Other agents
 
-## Command providers
-
-Any CLI agent can be used through a command provider:
+Configure any CLI agent as a command provider in `config.toml`:
 
 ```toml
 [providers.aider]
@@ -38,33 +36,29 @@ command = "aider"
 args = ["--yes-always", "--message-file", "{prompt_file}"]
 ```
 
-Capabilities are minimal: no streaming events, no session resume, no usage reporting. Success is the exit code; the last lines of output are the final message. Print an `agent-runner-result` block to report blocked or failed tasks precisely.
+`{prompt_file}`, `{prompt}` and `{cwd}` are replaced in `args`; without a prompt placeholder the prompt goes to standard input. The exit code decides success and the last lines of output are treated as the final message. Command providers have no event stream, usage reporting or session resume. Have the agent print an `agent-runner-result` block (below) so blocked and partial work is reported accurately.
 
-## Capability matrix
-
-`agent-runner provider doctor <name>` prints what each adapter supports. Missing capabilities are reported as unavailable rather than emulated.
+## Capabilities
 
 | Capability | Claude Code | Codex | Command |
 |---|---|---|---|
-| Headless execution | yes | yes | yes |
 | Streaming events | yes | yes | no |
-| Session resume | yes | yes | no |
 | Token usage | yes | yes | no |
-| Rate limit events | yes | no | no |
+| Rate limit events with reset time | yes | no | no |
 | Cost estimate | yes | no | no |
-| Sandboxing | no | yes | no |
+| Sandbox | no | yes | no |
 | Permission modes | yes | yes | no |
-| MCP | yes | yes | no |
-| Hooks | yes | no | no |
-| Sign-in status | yes | yes | no |
+| MCP and integration install | yes | yes | no |
+| Session hooks | yes | no | no |
+| Sign-in check | yes | yes | no |
 
-## Failure classification
+## Failures
 
-Failures are classified from structured events first and from the error text second: usage limit, rate limit, authentication, network, provider outage, unsupported option, permission, invalid output, crash, timeout, cancelled, not installed. The first four are transient (the run waits without consuming attempts); authentication, missing installations and unsupported options stop the run; everything else is a failed attempt.
+Agent Runner classifies a failed session from the provider's structured events first and its error text second. Usage limits, rate limits, network errors and provider outages are temporary: the run waits and the task doesn't lose an attempt. A session that timed out or ran out of context is continued if it made progress. Missing installations, expired sign-in and unsupported options stop the run, since retrying won't help. Anything else counts as a failed attempt.
 
-## The final report
+## The result block
 
-The prompt asks every agent to end with:
+The prompt asks the agent to end with a block like this:
 
 ````
 ```agent-runner-result
@@ -72,4 +66,4 @@ The prompt asks every agent to end with:
 ```
 ````
 
-`follow_up` titles become proposed requirements for a human to review; they are never scheduled automatically.
+`status` is `completed`, `partial`, `blocked` or `failed`. Titles in `follow_up` are saved as proposed requirements; they are never scheduled automatically.

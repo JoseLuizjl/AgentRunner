@@ -1,25 +1,23 @@
-# Security policy
-
-## Reporting a vulnerability
-
-Report vulnerabilities privately through GitHub's [private vulnerability reporting](https://github.com/JoseLuizjl/AgentRunner/security/advisories/new) (Security tab → "Report a vulnerability"). Please do not describe vulnerabilities in public issues, pull requests or discussions.
-
-Include the version or commit, your operating system, steps to reproduce, and the impact you observed.
-
-You can expect an acknowledgement within a week. Fixes are released as soon as practical, and reporters are credited unless they prefer otherwise.
+# Security Policy
 
 ## Supported versions
 
-Agent Runner has not had a release yet; security fixes go to `main`.
+Agent Runner has not had a release yet. Fixes land on `main`.
+
+## Reporting a vulnerability
+
+Please report vulnerabilities through [GitHub's private vulnerability reporting](https://github.com/JoseLuizjl/AgentRunner/security/advisories/new) (Security tab, "Report a vulnerability"). Don't open public issues or pull requests for security problems.
+
+Include the commit or version you tested, your operating system, steps to reproduce and what an attacker could do. You'll get a reply in the advisory, and the fix will be coordinated there before anything is made public.
 
 ## Scope
 
-Of particular interest:
+Reports are most useful in these areas:
 
-- running commands from an untrusted repository without `project trust`;
-- reaching the local dashboard API from another origin or without the token;
-- reading files outside a registered project through the API, MCP tools or context retrieval;
-- secrets written to logs, the database or exports without redaction;
-- cross-project data access.
+- verification commands from a repository running without `agent-runner project trust --yes`
+- reaching the dashboard API from another origin, another host name or without the session token
+- reading files outside a registered project through the dashboard, the MCP server or context retrieval
+- secrets ending up unredacted in logs, the database or exports
+- one project's data leaking into another
 
-The threat model and existing controls are described in [docs/security.md](docs/security.md).
+Agent Runner starts coding agents with your user account's permissions, so what an agent can do once you run it on a repository is out of scope. [docs/security.md](docs/security.md) describes the threat model and existing controls.
