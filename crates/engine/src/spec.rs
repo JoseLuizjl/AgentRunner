@@ -679,6 +679,13 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
     if let Some(finished) = table.take() {
         finished.finish(&mut spec);
     }
+    let used: HashSet<String> = spec
+        .tasks
+        .iter()
+        .filter_map(|t| t.milestone.clone())
+        .collect();
+    spec.milestones
+        .retain(|milestone| used.contains(&milestone.local_id));
     if spec.tasks.is_empty() && spec.requirements.is_empty() && spec.features.is_empty() {
         spec.warnings.push(format!("{source}: {UNSTRUCTURED}"));
     }
@@ -1493,5 +1500,17 @@ mod tests {
         assert!(merged.warnings[0].starts_with("5 files had nothing structured"));
         let single = merge(vec![parse_markdown("one.md", "Prose.")]);
         assert_eq!(single.warnings, vec![format!("one.md: {UNSTRUCTURED}")]);
+    }
+
+    #[test]
+    fn headings_without_tasks_do_not_become_milestones() {
+        let text = "## Milestones and promotion gates\n\nProse only.\n\n## Phase 1: Setup\n\n- [ ] Install tools\n\n## Release criteria\n\nMore prose.\n";
+        let spec = parse_markdown("plan.md", text);
+        let titles: Vec<&str> = spec.milestones.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, vec!["Phase 1: Setup"]);
+        assert_eq!(
+            spec.tasks[0].milestone.as_deref(),
+            Some(spec.milestones[0].local_id.as_str())
+        );
     }
 }
