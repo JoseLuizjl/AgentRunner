@@ -25,6 +25,7 @@ pub use prompt::{PromptInputs, build_task_prompt};
 pub use supervisor::{STALE_AFTER, Supervisor};
 
 use crate::context::{self, DEFAULT_BUDGET_TOKENS};
+use crate::isolation::{self, Integration};
 use crate::organizer;
 use crate::report::{ReportedStatus, parse_report};
 use crate::verification::{self, VerificationContext};
@@ -468,6 +469,33 @@ fn run_loop(
         let iteration = run_task(engine, project, &run, &task, options, cancel, supervisor)?;
         if let Some(supervisor) = supervisor {
             supervisor.clear_lease();
+        }
+        if let Some(slot) = run.scope.worktree_slot {
+            let path = isolation::slot_path(engine.paths, project, slot);
+            if path.exists()
+                && let Err(error) = isolation::save_progress(
+                    &path,
+                    &format!(
+                        "wip({}): progress from session {}",
+                        task.key,
+                        run.iterations + 1
+                    ),
+                )
+            {
+                event(
+                    engine.store,
+                    project,
+                    run_id,
+                    Some(&task),
+                    None,
+                    "git.commit_failed",
+                    format!(
+                        "could not save {}'s progress on its branch: {error}",
+                        task.key
+                    ),
+                    serde_json::Value::Null,
+                );
+            }
         }
         let run = engine.store.run(run_id)?;
         let (completed, progress) = match &iteration {
@@ -1061,8 +1089,8 @@ fn run_task(
     supervisor: Option<&Supervisor>,
 ) -> EngineResult<Iteration> {
     let run_id = run.id.as_str();
-    let root = Path::new(&project.root_path);
-    if !root.is_dir() {
+    let project_root = Path::new(&project.root_path);
+    if !project_root.is_dir() {
         return Ok(Iteration::Fatal(
             RunStatus::Failed,
             ExitReason::Error,
@@ -1079,7 +1107,7 @@ fn run_task(
             ));
         }
     };
-    let (config, _) = ProjectConfig::load(root)?;
+    let (config, _) = ProjectConfig::load(project_root)?;
     let gates: Vec<VerificationCommand> =
         match verification::trusted_commands(engine.store, project) {
             Ok(gates) => gates,
@@ -1102,6 +1130,21 @@ fn run_task(
     if let Some(supervisor) = supervisor {
         supervisor.track_lease(task.id, ttl);
     }
+    let slot_root = match run.scope.worktree_slot {
+        Some(slot) => match isolation::prepare_slot(engine.paths, project, slot, task) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                release(engine.store, task, run_id, &error.to_string())?;
+                return Ok(Iteration::Fatal(
+                    RunStatus::Failed,
+                    ExitReason::Error,
+                    format!("could not prepare the isolated worktree: {error}"),
+                ));
+            }
+        },
+        None => None,
+    };
+    let root = slot_root.as_deref().unwrap_or(project_root);
     let workspace = Workspace::for_task(engine.store, project, root, task)?;
     let task = engine.store.task(task.id)?;
     let attempt = task.attempts + 1;
@@ -1507,6 +1550,7 @@ fn run_task(
             task_id: Some(task.id),
             run_id: Some(run_id),
             session_id: Some(&session.id),
+            workdir: slot_root.as_deref(),
         },
         cancel,
         |gate| {
@@ -1633,7 +1677,62 @@ fn run_task(
             )?;
         }
     }
-    if config.execution.commit_after_task
+    if let Some(slot) = &slot_root {
+        let message = format!(
+            "{}: {}\n\nTask: {}",
+            commit_prefix(task.kind),
+            task.title.to_lowercase(),
+            task.key
+        );
+        match isolation::integrate(engine.paths, project, slot, &task, &message)? {
+            Integration::Merged(sha) => event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "git.commit",
+                format!(
+                    "merged {} into {} at {}",
+                    task.key,
+                    isolation::INTEGRATION_BRANCH,
+                    &sha[..sha.len().min(10)]
+                ),
+                serde_json::json!({ "sha": sha, "branch": isolation::INTEGRATION_BRANCH }),
+            ),
+            Integration::Conflict(files) => {
+                let reason = format!(
+                    "verified, but merging into {} conflicts in {}; the work is on branch {}",
+                    isolation::INTEGRATION_BRANCH,
+                    files.join(", "),
+                    isolation::task_branch(&task)
+                );
+                engine.store.transition_task(
+                    task.id,
+                    TaskStatus::Blocked,
+                    Some(&reason),
+                    "agent-runner",
+                    Some(run_id),
+                    None,
+                )?;
+                event(
+                    engine.store,
+                    project,
+                    run_id,
+                    Some(&task),
+                    Some(&session.id),
+                    "task.blocked",
+                    format!("{} blocked: {reason}", task.key),
+                    serde_json::json!({ "conflicts": files }),
+                );
+                (engine.notify)(&Notice::TaskBlocked {
+                    key: task.key.clone(),
+                    reason,
+                });
+                return Ok(Iteration::Attempted);
+            }
+        }
+    } else if config.execution.commit_after_task
         && let Some(git) = &workspace.git
         && !changed.is_empty()
     {
