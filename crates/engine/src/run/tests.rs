@@ -41,6 +41,7 @@ enum Step {
         file: &'static str,
         millis: u64,
     },
+    Claim,
 }
 
 struct FakeAgent {
@@ -148,6 +149,11 @@ impl AgentExecutor for FakeAgent {
                     ..ExecutionOutcome::default()
                 }
             }
+            Step::Claim => ExecutionOutcome {
+                succeeded: true,
+                final_message: Some(report("completed", "this already works")),
+                ..ExecutionOutcome::default()
+            },
             Step::Silent => ExecutionOutcome {
                 succeeded: true,
                 final_message: Some("I looked around.".into()),
@@ -940,6 +946,61 @@ fn sessions_that_stop_without_a_report_are_continued_not_completed() {
 }
 
 #[test]
+fn passing_gates_alone_never_complete_an_untouched_task() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let silent = add_task(&mut h, "Silent", Priority::High, None, 1);
+    let options = DriveOptions {
+        retry_base: chrono::Duration::milliseconds(100),
+        ..DriveOptions::default()
+    };
+    let (run, notices, _) = run_with(
+        &mut h,
+        FakeAgent::new(vec![Step::Silent]),
+        options,
+        RunBudget::default(),
+    );
+    let task = h.store.task(silent).expect("task");
+    assert_eq!(task.status, TaskStatus::Failed, "{notices:?}");
+    assert_eq!(task.completion_source, None);
+    assert_eq!(run.exit_reason, Some(ExitReason::NoActionableTasks));
+}
+
+#[test]
+fn claimed_completion_without_changes_is_not_marked_verified() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let claimed = add_task(&mut h, "Already done", Priority::High, None, 1);
+    let (run, notices, _) = run_with(
+        &mut h,
+        FakeAgent::new(vec![Step::Claim]),
+        DriveOptions::default(),
+        RunBudget::default(),
+    );
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(claimed).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(
+        task.completion_source,
+        Some(CompletionSource::AgentReported)
+    );
+}
+
+#[test]
+fn edits_to_files_that_were_already_dirty_count_as_work() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    std::fs::write(h.root.join("a.txt"), "edited before the run").expect("dirty");
+    let task = add_task(&mut h, "Finish the edit", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![Step::SilentWith { file: "a.txt" }]);
+    let (run, notices, _) = run_with(&mut h, agent, DriveOptions::default(), RunBudget::default());
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.completion_source, Some(CompletionSource::Verified));
+}
+
+#[test]
 fn agents_receive_the_original_prompt_while_the_saved_copy_is_redacted() {
     let mut h = harness(vec![]);
     let mut task = NewTask::titled("Rotate the key");
@@ -1127,4 +1188,46 @@ fn parallel_isolated_runs_split_independent_tasks() {
         merged.contains("slot-one.txt") && merged.contains("slot-two.txt"),
         "{merged}"
     );
+}
+
+#[test]
+fn sessions_of_a_crashed_run_are_marked_interrupted() {
+    let mut h = harness(vec![]);
+    let request = RunRequest {
+        provider: "fake".into(),
+        scope: RunScope::default(),
+        budget: RunBudget::default(),
+        workflow: "default".into(),
+        allow_provider_fallback: false,
+    };
+    let run = create_run(&mut h.store, &h.project, &request).expect("run");
+    assert!(h.store.claim_run(&run.id, 1, Utc::now()).expect("claim"));
+    let session = h
+        .store
+        .create_session(&NewSession {
+            project_id: h.project.id,
+            run_id: Some(run.id.clone()),
+            task_id: None,
+            provider: "fake".into(),
+            model: None,
+            origin: SessionOrigin::AgentRunner,
+            objective: None,
+            attempt: 1,
+            log_path: None,
+            native_session_id: None,
+        })
+        .expect("session");
+    let recovered =
+        recover_runs_stale_before(&mut h.store, Utc::now() + chrono::Duration::minutes(1))
+            .expect("recover");
+    assert_eq!(recovered.len(), 1);
+    let session = h
+        .store
+        .list_sessions(Some(h.project.id), 10)
+        .expect("sessions")
+        .into_iter()
+        .find(|s| s.id == session.id)
+        .expect("session");
+    assert_eq!(session.status, SessionStatus::Interrupted);
+    assert!(session.ended_at.is_some());
 }

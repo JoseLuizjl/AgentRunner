@@ -450,6 +450,14 @@ impl Store {
             .optional()?)
     }
 
+    pub fn interrupt_open_sessions(&mut self, run_id: &str) -> StoreResult<usize> {
+        Ok(self.conn().execute(
+            "UPDATE sessions SET status = 'interrupted', exit_reason = COALESCE(exit_reason, 'the worker stopped before the session finished'), ended_at = ?2
+             WHERE run_id = ?1 AND status = 'running'",
+            params![run_id, now_text()],
+        )?)
+    }
+
     pub fn finish_session(&mut self, id: &str, outcome: &SessionOutcome) -> StoreResult<Session> {
         let usage = &outcome.usage;
         let as_i64 = |value: Option<u64>| value.map(|v| v.min(i64::MAX as u64) as i64);
