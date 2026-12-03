@@ -233,10 +233,104 @@ pub enum Command {
     Audit(ModeArgs),
     #[command(about = "Research a question and record conclusions")]
     Research(ModeArgs),
+    #[command(
+        about = "Have an agent use the product as a simulated user and report what goes wrong"
+    )]
+    Simulate {
+        #[command(flatten)]
+        args: ModeArgs,
+        #[arg(
+            long,
+            default_value = "someone using the product for the first time",
+            help = "Who the simulated user is and what they are trying to do"
+        )]
+        persona: String,
+    },
+    #[command(about = "Maintenance pass: dependencies, warnings, flaky tests and stale docs")]
+    Maintain(ModeArgs),
+    #[command(about = "List, show and run workflows, including custom ones from project.toml")]
+    Workflow {
+        #[command(subcommand)]
+        command: WorkflowCommand,
+    },
+    #[command(
+        about = "First-run setup: check tools, pick a default agent, connect integrations (preview without --yes)"
+    )]
+    Setup {
+        #[arg(long, help = "Agent to use when --provider is not given")]
+        provider: Option<String>,
+        #[arg(
+            long = "integration",
+            help = "Install the integration for claude or codex; repeatable"
+        )]
+        integrations: Vec<String>,
+        #[arg(long, help = "Start the daemon automatically at login")]
+        daemon: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(
+        about = "Create a new project: folder, git repository, registration and optional backlog"
+    )]
+    New {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, help = "Import this specification as the initial backlog")]
+        spec: Option<PathBuf>,
+        #[arg(long, help = "Organization level: lightweight, structured or full")]
+        level: Option<String>,
+    },
+    #[command(about = "Rescan registered workspaces and refresh every project")]
+    Scan,
+    #[command(about = "Summarize the project: stack, verification, backlog, runs and usage")]
+    Analyze,
+    #[command(about = "Draft release notes from completed tasks and commits since the last tag")]
+    Release {
+        #[arg(
+            long,
+            help = "Tag or commit to start from (defaults to the latest tag)"
+        )]
+        since: Option<String>,
+        #[arg(
+            value_name = "VERSION",
+            help = "Version these notes are for, such as 0.2.0"
+        )]
+        release_version: Option<String>,
+        #[arg(long, help = "Write the notes to this file")]
+        output: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "release_version",
+            help = "Create a local annotated tag for VERSION (needs --yes; never pushed)"
+        )]
+        tag: bool,
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(about = "Show or write an Agent Runner section for AGENTS.md and CLAUDE.md")]
+    Instructions {
+        #[arg(long, help = "Write the section into the instruction files")]
+        write: bool,
+    },
     #[command(about = "Generate shell completion scripts")]
     Completions {
         #[arg(value_enum)]
         shell: Shell,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkflowCommand {
+    #[command(about = "List built-in and project workflows")]
+    List,
+    #[command(about = "Show a workflow's instructions")]
+    Show { name: String },
+    #[command(about = "Run a workflow on a request")]
+    Run {
+        name: String,
+        #[command(flatten)]
+        args: ModeArgs,
     },
 }
 

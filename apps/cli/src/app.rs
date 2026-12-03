@@ -38,6 +38,10 @@ impl App {
             .ok_or_else(|| CliError::failure("database is not available"))
     }
 
+    pub fn use_project(&mut self, reference: String) {
+        self.project_ref = Some(reference);
+    }
+
     pub fn project(&mut self) -> CliResult<Project> {
         match self.project_ref.clone() {
             Some(reference) => self.resolve_project(&reference),
