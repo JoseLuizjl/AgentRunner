@@ -94,6 +94,8 @@ pub struct RunScope {
     pub task_keys: Vec<String>,
     pub milestone_key: Option<String>,
     pub labels: Vec<String>,
+    #[serde(default)]
+    pub worktree_slot: Option<u32>,
 }
 
 impl RunScope {

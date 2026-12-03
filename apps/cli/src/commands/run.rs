@@ -294,6 +294,7 @@ pub fn start(app: &mut App, args: StartArgs) -> CliResult {
         task_keys: args.tasks.iter().map(|k| k.to_ascii_uppercase()).collect(),
         milestone_key: args.milestone.clone(),
         labels: args.labels.clone(),
+        worktree_slot: (args.isolate || args.parallel.is_some()).then_some(1),
     };
     let next = organizer::next_task(app.store()?, &project, &scope)?;
     if next.task.is_none() && next.next_wake.is_none() {
@@ -316,6 +317,31 @@ pub fn start(app: &mut App, args: StartArgs) -> CliResult {
         workflow: "default".into(),
         allow_provider_fallback: args.fallback || app.config.runs.allow_provider_fallback,
     };
+    if let Some(count) = args.parallel {
+        let mut started = Vec::new();
+        for slot in 1..=count {
+            let mut request = request.clone();
+            request.scope.worktree_slot = Some(slot);
+            let created = run::create_run(app.store()?, &project, &request)?;
+            let log = spawn_worker(app, &created.id)?;
+            started.push(json!({ "run": created, "log": log }));
+        }
+        app.out.emit(&json!({ "runs": started }), |style| {
+            let ids: Vec<String> = started
+                .iter()
+                .filter_map(|item| item["run"]["id"].as_str().map(|id| short(id).to_string()))
+                .collect();
+            format!(
+                "{} {count} isolated runs in the background with {}: {}.
+Verified tasks are merged into {}; follow them with `agent-runner status`.",
+                style.green("Started"),
+                request.provider,
+                ids.join(", "),
+                agent_runner_engine::isolation::INTEGRATION_BRANCH
+            )
+        });
+        return Ok(());
+    }
     if args.queue {
         let queued = run::create_run(app.store()?, &project, &request)?;
         let daemon = crate::commands::daemon::running_daemon(&app.paths);
