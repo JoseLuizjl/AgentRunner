@@ -45,6 +45,7 @@ enum Step {
         file: &'static str,
     },
     Claim,
+    Say(&'static str),
 }
 
 struct FakeAgent {
@@ -175,6 +176,11 @@ impl AgentExecutor for FakeAgent {
                     ..ExecutionOutcome::default()
                 }
             }
+            Step::Say(text) => ExecutionOutcome {
+                succeeded: true,
+                final_message: Some(text.to_string()),
+                ..ExecutionOutcome::default()
+            },
             Step::Claim => ExecutionOutcome {
                 succeeded: true,
                 final_message: Some(report("completed", "this already works")),
@@ -1369,4 +1375,85 @@ fn worktree_slots_are_exclusive_and_reclaimed_from_dead_runs() {
         "a slot held by a run that is no longer active is reused"
     );
     drop((b, c, stale));
+}
+
+#[test]
+fn a_reviewer_can_send_verified_work_back_before_completion() {
+    let mut h = harness(vec![]);
+    init_repository(&h.root);
+    let config = ProjectConfig {
+        verify: vec![absent_gate("never.flag")],
+        review: Some(agent_runner_config::ReviewConfig {
+            provider: "reviewer".into(),
+        }),
+        ..ProjectConfig::default()
+    };
+    let hash = config.save(&h.root).expect("config");
+    h.store
+        .set_trusted_config_hash(h.project.id, Some(&hash))
+        .expect("trust");
+    let mut task = NewTask::titled("Parse dates");
+    task.acceptance_criteria = vec!["Invalid dates are rejected".into()];
+    let id = h.store.create_task(h.project.id, &task).expect("task").id;
+
+    let implementer = std::sync::Arc::new(FakeAgent::new(vec![
+        Step::Complete {
+            file: "dates.rs",
+            remove: None,
+        },
+        Step::Complete {
+            file: "dates_test.rs",
+            remove: None,
+        },
+    ]));
+    let reviewer = std::sync::Arc::new(FakeAgent::new(vec![
+        Step::Say("```agent-runner-review
+{\"verdict\":\"changes_requested\",\"summary\":\"No tests\",\"findings\":[\"dates.rs has no test for invalid dates\"]}
+```"),
+        Step::Say("```agent-runner-review
+{\"verdict\":\"approve\",\"summary\":\"Covered now\"}
+```"),
+    ]));
+    let request = RunRequest {
+        provider: "fake".into(),
+        scope: RunScope::default(),
+        budget: RunBudget::default(),
+        workflow: "default".into(),
+        allow_provider_fallback: false,
+    };
+    let run = create_run(&mut h.store, &h.project, &request).expect("run");
+    let (implementer_factory, reviewer_factory) = (implementer.clone(), reviewer.clone());
+    let factory = move |name: &str| -> Result<Box<dyn AgentExecutor>, String> {
+        Ok(if name == "reviewer" {
+            Box::new(Shared(reviewer_factory.clone()))
+        } else {
+            Box::new(Shared(implementer_factory.clone()))
+        })
+    };
+    let mut notices = Vec::new();
+    let mut notify = |notice: &Notice| notices.push(notice.clone());
+    let finished = {
+        let mut engine = Engine {
+            store: &mut h.store,
+            paths: &h.paths,
+            executors: &factory,
+            notify: &mut notify,
+        };
+        drive(&mut engine, &run.id, &DriveOptions::default()).expect("drive")
+    };
+    assert_eq!(finished.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(id).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.continuations, 1);
+    let implementer_prompts = implementer.prompts.lock().expect("prompts").clone();
+    assert!(implementer_prompts[1].contains("no test for invalid dates"));
+    let review_prompts = reviewer.prompts.lock().expect("prompts").clone();
+    assert_eq!(review_prompts.len(), 2);
+    assert!(review_prompts[0].contains("Invalid dates are rejected"));
+    assert!(review_prompts[1].contains("dates.rs") && review_prompts[1].contains("dates_test.rs"));
+    let events = h
+        .store
+        .recent_events(Some(h.project.id), None, 50)
+        .expect("events");
+    assert!(events.iter().any(|e| e.kind == "review.approved"));
 }

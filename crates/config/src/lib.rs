@@ -6,7 +6,7 @@ pub use app::{AppConfig, DashboardConfig, ProviderConfig, RunDefaults};
 pub use paths::{AppPaths, HOME_ENV, normalize_path, path_key, strip_verbatim_prefix};
 pub use project::{
     ExecutionConfig, PROJECT_CONFIG_DIR, PROJECT_CONFIG_FILE, ProjectConfig, ProjectSection,
-    VerificationCommand,
+    ReviewConfig, VerificationCommand,
 };
 
 use std::path::PathBuf;

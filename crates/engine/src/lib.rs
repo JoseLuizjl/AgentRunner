@@ -7,6 +7,7 @@ pub mod knowledge;
 pub mod organizer;
 pub mod registry;
 pub mod report;
+pub mod review;
 pub mod run;
 pub mod spec;
 pub mod verification;

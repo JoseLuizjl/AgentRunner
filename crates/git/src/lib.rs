@@ -161,6 +161,26 @@ impl Git {
         result
     }
 
+    pub fn diff_from(&self, base: Option<&str>) -> GitResult<String> {
+        let base = base.unwrap_or("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let index =
+            std::env::temp_dir().join(format!("agent-runner-diff-{}-{nanos}", std::process::id()));
+        let env = [("GIT_INDEX_FILE", index.as_path())];
+        let result = (|| {
+            self.raw_with_env(&["read-tree", base], &env)?;
+            self.raw_with_env(&["add", "-A", "--", "."], &env)?;
+            let stat = self.raw_with_env(&["diff", "--cached", "--stat", base], &env)?;
+            let patch = self.raw_with_env(&["diff", "--cached", base], &env)?;
+            Ok(format!("{stat}\n{patch}"))
+        })();
+        let _ = std::fs::remove_file(&index);
+        result
+    }
+
     pub fn toplevel(&self) -> GitResult<String> {
         Ok(self
             .raw(&["rev-parse", "--show-toplevel"])?
