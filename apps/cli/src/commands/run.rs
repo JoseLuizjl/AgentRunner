@@ -33,12 +33,12 @@ fn resolve_provider(app: &App, project: &Project, explicit: Option<&str>) -> Cli
     let installed: Vec<&str> = agent_runner_providers::BUILT_IN
         .iter()
         .copied()
-        .filter(|name| agent_runner_process::find_executable(name).is_some())
+        .filter(|name| agent_runner_providers::resolve(name, &app.config).is_ok())
         .collect();
     match installed.as_slice() {
         [only] => Ok((*only).to_string()),
         [] => Err(CliError::unavailable("no supported coding agent is installed")
-            .with_hint("install Claude Code or Codex, or configure a command provider in config.toml")),
+            .with_hint("install Claude Code, Codex or Antigravity, or configure a command provider in config.toml")),
         many => Err(CliError::invalid(format!("choose a provider with --provider ({})", many.join(", ")))
             .with_hint("or set default_provider in config.toml or [execution] provider in .agent-runner/project.toml")),
     }

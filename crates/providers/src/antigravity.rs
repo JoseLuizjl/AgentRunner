@@ -15,6 +15,18 @@ const MAX_INLINE_PROMPT: usize = 24_000;
 
 pub struct Antigravity;
 
+fn spill_prompt(prompt: &str) -> Option<std::path::PathBuf> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "agent-runner-prompt-{}-{nanos}.md",
+        std::process::id()
+    ));
+    std::fs::write(&path, prompt).ok().map(|_| path)
+}
+
 impl Adapter for Antigravity {
     fn id(&self) -> &str {
         "antigravity"
@@ -71,8 +83,16 @@ impl Adapter for Antigravity {
             args.push(model.clone());
         }
         args.extend(config.extra_args.iter().cloned());
-        let prompt = match &request.prompt_file {
-            Some(file) if request.prompt.len() > MAX_INLINE_PROMPT => {
+        let prompt_file = if request.prompt.len() > MAX_INLINE_PROMPT {
+            request
+                .prompt_file
+                .clone()
+                .or_else(|| spill_prompt(&request.prompt))
+        } else {
+            None
+        };
+        let prompt = match &prompt_file {
+            Some(file) => {
                 if let Some(directory) = file.parent() {
                     args.push("--add-dir".into());
                     args.push(directory.to_string_lossy().to_string());
@@ -428,6 +448,34 @@ mod tests {
             .args;
         assert_eq!(&args[2..4], ["--mode", "plan"]);
         assert!(args.contains(&"--add-dir".to_string()));
+        let without_file = ExecutionRequest {
+            prompt: "y".repeat(MAX_INLINE_PROMPT + 10),
+            prompt_file: None,
+            read_only: true,
+            cwd: PathBuf::from("/work"),
+            model: None,
+            resume_session: None,
+            timeout: Duration::from_secs(60),
+            allowed_commands: Vec::new(),
+        };
+        let spill_args = Antigravity
+            .invocation(&without_file, &ProviderConfig::default())
+            .args;
+        let instruction = spill_args.last().expect("prompt");
+        assert!(
+            instruction.len() < 400,
+            "a long planning prompt is not passed inline"
+        );
+        let spilled = instruction
+            .split_whitespace()
+            .find(|word| word.contains("agent-runner-prompt-"))
+            .map(|word| word.trim_end_matches('.'))
+            .expect("spill file");
+        assert_eq!(
+            std::fs::read_to_string(spilled).expect("read").len(),
+            MAX_INLINE_PROMPT + 10
+        );
+        let _ = std::fs::remove_file(spilled);
         assert!(
             args.last()
                 .is_some_and(|p| p.contains("TAR-1.prompt.md") && p.len() < 400)
