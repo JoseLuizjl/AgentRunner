@@ -623,7 +623,7 @@ pub fn status(app: &mut App, all: bool, compact: bool) -> CliResult {
                     Err(_) => continue,
                 };
                 let mut line = format!(
-                    "  run {} {} via {} · {} session(s), {} completed",
+                    "  run {} {} via {} · {} session(s) finished, {} task(s) completed",
                     short(&run.id),
                     style.status(run.status.as_str()),
                     run.provider,
