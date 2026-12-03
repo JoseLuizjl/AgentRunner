@@ -84,25 +84,21 @@ fn cmake_commands(root: &Path) -> Vec<VerificationCommand> {
                 .iter()
                 .find(|(_, configure)| configure.as_deref() == Some(chosen))
                 .map(|(name, _)| name.clone());
-            let mut commands = Vec::new();
-            if let Some(build) = build {
-                commands.push(command(
-                    "build",
-                    &format!("cmake --preset {chosen} && cmake --build --preset {build}"),
-                    60,
-                    true,
-                ));
-            }
-            if let Some(test) = test {
-                commands.push(command(
-                    "test",
-                    &format!("ctest --preset {test} --output-on-failure"),
-                    30,
-                    true,
-                ));
-            }
-            if !commands.is_empty() {
-                return commands;
+            if let (Some(build), Some(test)) = (build, test) {
+                return vec![
+                    command(
+                        "build",
+                        &format!("cmake --preset {chosen} && cmake --build --preset {build}"),
+                        60,
+                        true,
+                    ),
+                    command(
+                        "test",
+                        &format!("ctest --preset {test} --output-on-failure"),
+                        30,
+                        true,
+                    ),
+                ];
             }
         }
     }
@@ -265,6 +261,24 @@ mod tests {
                 format!("cmake --preset {host} && cmake --build --preset {host}"),
                 format!("ctest --preset {host} --output-on-failure"),
             ]
+        );
+        std::fs::write(
+            dir.path().join("CMakePresets.json"),
+            r#"{"version":6,"configurePresets":[{"name":"win-dev"},{"name":"linux-dev"},{"name":"macos-dev"}],
+                "testPresets":[{"name":"win-dev","configurePreset":"win-dev"},{"name":"linux-dev","configurePreset":"linux-dev"},{"name":"macos-dev","configurePreset":"macos-dev"}]}"#,
+        )
+        .expect("write");
+        let runs: Vec<String> = detect_verification(dir.path())
+            .into_iter()
+            .map(|c| c.run)
+            .collect();
+        assert_eq!(
+            runs,
+            vec![
+                "cmake -S . -B build && cmake --build build".to_string(),
+                "ctest --test-dir build --output-on-failure".to_string(),
+            ],
+            "a test preset without a build preset must not skip the build"
         );
         std::fs::remove_file(dir.path().join("CMakePresets.json")).expect("remove");
         let runs: Vec<String> = detect_verification(dir.path())
