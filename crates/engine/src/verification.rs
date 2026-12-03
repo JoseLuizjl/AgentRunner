@@ -70,6 +70,7 @@ pub struct VerificationContext<'a> {
     pub task_id: Option<i64>,
     pub run_id: Option<&'a str>,
     pub session_id: Option<&'a str>,
+    pub workdir: Option<&'a Path>,
 }
 
 pub fn trusted_commands(
@@ -106,7 +107,9 @@ pub fn run_gates(
     cancel: &CancelFlag,
     mut on_gate: impl FnMut(&GateResult),
 ) -> EngineResult<VerificationReport> {
-    let root = Path::new(&project.root_path);
+    let root = context
+        .workdir
+        .unwrap_or_else(|| Path::new(&project.root_path));
     let revision = Git::try_open(root).and_then(|git| git.head());
     if commands.is_empty() {
         return Ok(VerificationReport {
@@ -240,6 +243,7 @@ mod tests {
                 task_id: None,
                 run_id: None,
                 session_id: None,
+                workdir: None,
             },
             &CancelFlag::new(),
             |_| {},
@@ -264,6 +268,7 @@ mod tests {
                 task_id: None,
                 run_id: None,
                 session_id: None,
+                workdir: None,
             },
             &CancelFlag::new(),
             |_| {},

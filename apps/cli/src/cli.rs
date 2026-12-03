@@ -584,6 +584,19 @@ pub struct StartArgs {
         help = "Queue the run for the daemon instead of starting it now"
     )]
     pub queue: bool,
+    #[arg(
+        long,
+        help = "Work in Agent Runner's own git worktree and merge verified tasks into agent-runner/integration"
+    )]
+    pub isolate: bool,
+    #[arg(
+        long,
+        value_name = "N",
+        conflicts_with = "queue",
+        value_parser = clap::value_parser!(u32).range(1..=8),
+        help = "Start N isolated runs in the background that work on independent tasks at the same time"
+    )]
+    pub parallel: Option<u32>,
 }
 
 #[derive(Debug, Args)]

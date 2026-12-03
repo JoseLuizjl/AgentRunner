@@ -80,6 +80,9 @@ require_changes = false
 commit_after_task = false     # commit the task's files after verified completion
 allow_dirty_start = true
 
+[review]                      # optional: a second agent reviews each verified change
+provider = "claude"
+
 [[verify]]
 name = "test"
 run = "cargo test --workspace"
