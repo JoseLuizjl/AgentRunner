@@ -59,4 +59,4 @@ A run that gets interrupted three times without making progress in between (`run
 
 ## What is recorded
 
-Each session's prompt and log are kept under the data directory's `sessions/` folder, with secrets redacted. Agent Runner also records token usage when the provider reports it (labeled `provider_reported`; Claude Code's cost figure is a list-price estimate, not a bill), the commands the agent ran and the files it changed, and every verification result with its command, exit code, output excerpt, duration and revision. Model reasoning is not stored.
+Each session's prompt and log are kept under the data directory's `sessions/` folder. Logs are passed through secret redaction; the prompt is saved exactly as it was sent, so it contains whatever the task description and acceptance criteria contain. Agent Runner also records token usage when the provider reports it (labeled `provider_reported`; Claude Code's cost figure is a list-price estimate, not a bill), the commands the agent ran and the files it changed, and every verification result with its command, exit code, output excerpt, duration and revision. Model reasoning is not stored.
