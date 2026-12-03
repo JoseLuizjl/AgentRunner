@@ -43,7 +43,7 @@ agent-runner plan --import ROADMAP.md --apply
 agent-runner plan --prompt SPEC.md --agent claude --apply
 ```
 
-The last form asks an agent, in a read-only session, to break unstructured text into tasks.
+The last form asks an agent, in a read-only session, to break unstructured text into tasks. Markdown, plain text and PDF files with a text layer are accepted; scanned PDFs need OCR first.
 
 Let an agent work through the backlog:
 
