@@ -9,7 +9,7 @@ agent-runner provider doctor claude
 
 `provider doctor` shows whether the CLI is installed and signed in, its version, and which capabilities Agent Runner can use with it.
 
-Claude Code and Codex have built-in adapters and have both completed and verified real tasks end to end (Claude Code 2.1.332 and Codex 0.172.0). Any other agent with a command-line interface can be used through a command provider. Agents such as Gemini CLI, Aider or Cursor's CLI don't have built-in adapters yet.
+Claude Code, Codex and Antigravity have built-in adapters. Any other agent with a command-line interface can be used through a command provider; Gemini CLI, Aider and Cursor's CLI don't have built-in adapters yet.
 
 ## Claude Code
 
@@ -24,6 +24,12 @@ From the event stream Agent Runner takes the session id and model, the commands 
 Agent Runner runs `codex exec --sandbox <mode> --cd <project> --json --skip-git-repo-check -` with the prompt on standard input. The sandbox defaults to `workspace-write`; planning sessions use `read-only`. Change it with `providers.codex.sandbox`.
 
 From the event stream it takes the thread id, agent messages, executed commands, file changes, token usage and failures. Sign-in status comes from `codex login status`. Codex doesn't report remaining quota, so a reset time is only known when its error message states one.
+
+## Antigravity
+
+Agent Runner runs `agy --output-format stream-json -p <prompt>`. Prompts longer than about 24,000 characters are written to a file instead, and the agent is told to read it (the file's folder is added with `--add-dir`).
+
+By default no `--mode` is passed, so Antigravity uses your own permission settings. In headless mode Antigravity can't ask for approval: commands your settings don't allow are denied, and a session that stops because of denied actions is reported as a permission failure. Set `providers.antigravity.permission_mode = "accept-edits"` to allow only file edits; the run's verification commands are then allowed through a per-session `--settings` rule. Planning sessions use `--mode plan`. Antigravity has no sign-in status command, so `provider doctor` shows sign-in as unknown.
 
 ## Other agents
 
@@ -40,17 +46,17 @@ args = ["--yes-always", "--message-file", "{prompt_file}"]
 
 ## Capabilities
 
-| Capability | Claude Code | Codex | Command |
-|---|---|---|---|
-| Streaming events | yes | yes | no |
-| Token usage | yes | yes | no |
-| Rate limit events with reset time | yes | no | no |
-| Cost estimate | yes | no | no |
-| Sandbox | no | yes | no |
-| Permission modes | yes | yes | no |
-| MCP and integration install | yes | yes | no |
-| Session hooks | yes | no | no |
-| Sign-in check | yes | yes | no |
+| Capability | Claude Code | Codex | Antigravity | Command |
+|---|---|---|---|---|
+| Streaming events | yes | yes | yes | no |
+| Token usage | yes | yes | yes | no |
+| Rate limit events with reset time | yes | no | no | no |
+| Cost estimate | yes | no | no | no |
+| Sandbox | no | yes | no | no |
+| Permission modes | yes | yes | yes | no |
+| MCP and integration install | yes | yes | no | no |
+| Session hooks | yes | no | no | no |
+| Sign-in check | yes | yes | no | no |
 
 ## Failures
 
