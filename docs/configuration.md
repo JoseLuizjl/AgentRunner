@@ -54,7 +54,7 @@ For command providers, `{prompt_file}`, `{prompt}` and `{cwd}` are substituted i
 
 ## Project configuration: .agent-runner/project.toml
 
-`agent-runner init` writes this file with verification commands detected from the stack (Cargo, npm/pnpm/yarn/bun scripts, pytest, Go, .NET, Gradle) and trusts it.
+`agent-runner init` writes this file with verification commands detected from the stack (Cargo, npm/pnpm/yarn/bun scripts, pytest, Go, .NET, Gradle, CMake presets for the current platform) and trusts it. Review them: builds that need a special environment, such as a Visual Studio developer shell, usually need the project's own build script instead.
 
 ```toml
 [project]

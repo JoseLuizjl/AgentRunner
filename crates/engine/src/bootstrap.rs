@@ -23,8 +23,110 @@ fn node_runner(root: &Path) -> &'static str {
     }
 }
 
+fn host_preset_prefixes() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["win", "windows", "msvc"]
+    } else if cfg!(target_os = "macos") {
+        &["mac", "macos", "darwin", "osx"]
+    } else {
+        &["linux", "unix", "gcc", "clang"]
+    }
+}
+
+fn preset_names(presets: &serde_json::Value, kind: &str) -> Vec<(String, Option<String>)> {
+    presets
+        .get(kind)
+        .and_then(|list| list.as_array())
+        .map(|list| {
+            list.iter()
+                .filter(|preset| preset.get("hidden").and_then(|h| h.as_bool()) != Some(true))
+                .filter_map(|preset| {
+                    let name = preset.get("name")?.as_str()?.to_string();
+                    let configure = preset
+                        .get("configurePreset")
+                        .and_then(|c| c.as_str())
+                        .map(str::to_string);
+                    Some((name, configure))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn cmake_commands(root: &Path) -> Vec<VerificationCommand> {
+    let presets = std::fs::read_to_string(root.join("CMakePresets.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    if let Some(presets) = presets {
+        let configure = preset_names(&presets, "configurePresets");
+        let builds = preset_names(&presets, "buildPresets");
+        let tests = preset_names(&presets, "testPresets");
+        let on_host = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            host_preset_prefixes()
+                .iter()
+                .any(|prefix| lower.starts_with(prefix))
+        };
+        let chosen = configure
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| on_host(name))
+            .min_by_key(|name| {
+                let lower = name.to_ascii_lowercase();
+                (!lower.contains("dev"), lower.contains("asan"), name.len())
+            });
+        if let Some(chosen) = chosen {
+            let build = builds
+                .iter()
+                .find(|(_, configure)| configure.as_deref() == Some(chosen))
+                .map(|(name, _)| name.clone());
+            let test = tests
+                .iter()
+                .find(|(_, configure)| configure.as_deref() == Some(chosen))
+                .map(|(name, _)| name.clone());
+            let mut commands = Vec::new();
+            if let Some(build) = build {
+                commands.push(command(
+                    "build",
+                    &format!("cmake --preset {chosen} && cmake --build --preset {build}"),
+                    60,
+                    true,
+                ));
+            }
+            if let Some(test) = test {
+                commands.push(command(
+                    "test",
+                    &format!("ctest --preset {test} --output-on-failure"),
+                    30,
+                    true,
+                ));
+            }
+            if !commands.is_empty() {
+                return commands;
+            }
+        }
+    }
+    vec![
+        command(
+            "build",
+            "cmake -S . -B build && cmake --build build",
+            60,
+            true,
+        ),
+        command(
+            "test",
+            "ctest --test-dir build --output-on-failure",
+            30,
+            true,
+        ),
+    ]
+}
+
 pub fn detect_verification(root: &Path) -> Vec<VerificationCommand> {
     let mut commands = Vec::new();
+    if root.join("CMakeLists.txt").is_file() {
+        commands.extend(cmake_commands(root));
+    }
     if root.join("Cargo.toml").is_file() {
         commands.push(command(
             "build",
@@ -131,5 +233,44 @@ mod tests {
                 .iter()
                 .any(|run| run.contains("test") && run.contains("pnpm"))
         );
+    }
+
+    #[test]
+    fn detects_cmake_presets_for_the_host_platform() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("CMakeLists.txt"), "project(x)").expect("write");
+        std::fs::write(
+            dir.path().join("CMakePresets.json"),
+            r#"{"version":6,
+                "configurePresets":[{"name":"base","hidden":true},
+                    {"name":"win-asan"},{"name":"win-dev"},{"name":"linux-dev"},{"name":"macos-dev"},{"name":"linux-asan"}],
+                "buildPresets":[{"name":"win-dev","configurePreset":"win-dev"},{"name":"linux-dev","configurePreset":"linux-dev"},{"name":"macos-dev","configurePreset":"macos-dev"}],
+                "testPresets":[{"name":"win-dev","configurePreset":"win-dev"},{"name":"linux-dev","configurePreset":"linux-dev"},{"name":"macos-dev","configurePreset":"macos-dev"}]}"#,
+        )
+        .expect("write");
+        let host = if cfg!(windows) {
+            "win-dev"
+        } else if cfg!(target_os = "macos") {
+            "macos-dev"
+        } else {
+            "linux-dev"
+        };
+        let runs: Vec<String> = detect_verification(dir.path())
+            .into_iter()
+            .map(|c| c.run)
+            .collect();
+        assert_eq!(
+            runs,
+            vec![
+                format!("cmake --preset {host} && cmake --build --preset {host}"),
+                format!("ctest --preset {host} --output-on-failure"),
+            ]
+        );
+        std::fs::remove_file(dir.path().join("CMakePresets.json")).expect("remove");
+        let runs: Vec<String> = detect_verification(dir.path())
+            .into_iter()
+            .map(|c| c.run)
+            .collect();
+        assert_eq!(runs[0], "cmake -S . -B build && cmake --build build");
     }
 }
