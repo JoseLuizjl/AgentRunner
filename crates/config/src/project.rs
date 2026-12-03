@@ -14,6 +14,14 @@ pub struct ProjectConfig {
     pub project: ProjectSection,
     pub execution: ExecutionConfig,
     pub verify: Vec<VerificationCommand>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewConfig {
+    pub provider: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

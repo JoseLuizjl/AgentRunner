@@ -24,6 +24,19 @@ A session that changed nothing, reports `failed`, or exceeds the continuation ca
 
 An agent that reports `blocked` with a reason moves the task to `blocked` until you unblock it. Blocked and failed tasks never stop unrelated work; only the tasks that depend on them wait. Set `execution.require_changes = true` if a session that changes nothing should never count as done.
 
+## Independent review
+
+A project can have a second agent review each change before it is accepted. Add a reviewer to `.agent-runner/project.toml`:
+
+```toml
+[review]
+provider = "codex"
+```
+
+After the verification commands pass on a task that changed the repository, the reviewer gets a read-only session with the task, its acceptance criteria, the verification results and the diff since the task started (including new files). It answers with `approve` or `changes_requested` and a list of findings. Approval completes the task. Requested changes send the task back for another session with the findings in its continuation note; this counts against `execution.max_continuations`, after which further rejections are failed attempts. If the review can't run at all (the provider is missing, fails or returns no verdict), the task is completed and a `review.unavailable` event records why. Review sessions appear in the session list like any other.
+
+The reviewer can be the same provider as the implementer, but a different one gives a more independent opinion.
+
 ## When a run stops
 
 A run finishes when every task in scope is complete, or when the only tasks left are blocked, failed or held by another run. It also stops when you run `agent-runner stop` (which terminates the agent's whole process tree) or `agent-runner pause` (after the current task), when a budget you set with `--max-iterations`, `--max-tasks` or `--max-minutes` runs out, and after three sessions in a row that neither complete a task nor change the repository (`runs.max_consecutive_no_progress`). It stops early if the provider isn't installed or signed in, or if the verification commands changed since you trusted them.

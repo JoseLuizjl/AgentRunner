@@ -27,6 +27,7 @@ pub use supervisor::{STALE_AFTER, Supervisor};
 use crate::context::{self, DEFAULT_BUDGET_TOKENS};
 use crate::organizer;
 use crate::report::{ReportedStatus, parse_report};
+use crate::review::{Verdict, build_review_prompt, parse_review};
 use crate::verification::{self, VerificationContext};
 use crate::{EngineError, EngineResult};
 
@@ -1567,6 +1568,75 @@ fn run_task(
         );
     }
 
+    if let Some(review) = &config.review
+        && !changed.is_empty()
+    {
+        match request_review(
+            engine,
+            project,
+            run_id,
+            &task,
+            &review.provider,
+            &workspace,
+            &verification.summary(),
+            cancel,
+        )? {
+            ReviewOutcome::Approved(summary) => event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "review.approved",
+                format!("{} approved by {}: {summary}", task.key, review.provider),
+                serde_json::Value::Null,
+            ),
+            ReviewOutcome::ChangesRequested(findings) => {
+                let details = findings.join("\n");
+                if task.continuations < continuation_limit {
+                    return continue_task(
+                        engine,
+                        project,
+                        run_id,
+                        &task,
+                        &session.id,
+                        &workspace,
+                        continuation_limit,
+                        &Continuation {
+                            reason: &format!(
+                                "the reviewer ({}) requested changes",
+                                review.provider
+                            ),
+                            summary: report.summary.as_deref(),
+                            details: &details,
+                            changed: &changed,
+                        },
+                    );
+                }
+                return record_failed_attempt(
+                    engine,
+                    project,
+                    run_id,
+                    &task,
+                    &session.id,
+                    &format!("the reviewer ({}) requested changes", review.provider),
+                    &details,
+                    &workspace,
+                    options.retry_base,
+                );
+            }
+            ReviewOutcome::Unavailable(reason) => event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "review.unavailable",
+                format!("{} was completed without review: {reason}", task.key),
+                serde_json::Value::Null,
+            ),
+        }
+    }
     let source = if gates.is_empty() {
         CompletionSource::AgentReported
     } else {
@@ -1694,6 +1764,115 @@ fn run_task(
         summary: report.summary,
     });
     Ok(Iteration::Completed)
+}
+
+enum ReviewOutcome {
+    Approved(String),
+    ChangesRequested(Vec<String>),
+    Unavailable(String),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_review(
+    engine: &mut Engine<'_>,
+    project: &Project,
+    run_id: &str,
+    task: &Task,
+    provider: &str,
+    workspace: &Workspace,
+    verification: &str,
+    cancel: &CancelFlag,
+) -> EngineResult<ReviewOutcome> {
+    let Some(git) = &workspace.git else {
+        return Ok(ReviewOutcome::Unavailable(
+            "reviews need a git repository to show the changes".into(),
+        ));
+    };
+    let diff = match git.diff_from(workspace.baseline_head.as_deref()) {
+        Ok(diff) => diff,
+        Err(error) => return Ok(ReviewOutcome::Unavailable(error.to_string())),
+    };
+    let executor = match (engine.executors)(provider) {
+        Ok(executor) => executor,
+        Err(message) => return Ok(ReviewOutcome::Unavailable(message)),
+    };
+    let prompt = build_review_prompt(project, task, &diff, verification);
+    let directory = engine.paths.sessions_dir().join(short(run_id));
+    std::fs::create_dir_all(&directory)?;
+    let stem = format!(
+        "{}-review-{}",
+        task.key,
+        task.continuations + task.attempts + 1
+    );
+    let log_path = directory.join(format!("{stem}.log"));
+    std::fs::write(
+        directory.join(format!("{stem}.prompt.md")),
+        agent_runner_core::text::redact_secrets(&prompt),
+    )?;
+    let session = engine.store.create_session(&NewSession {
+        project_id: project.id,
+        run_id: Some(run_id.to_string()),
+        task_id: Some(task.id),
+        provider: executor.id().to_string(),
+        model: None,
+        origin: SessionOrigin::AgentRunner,
+        objective: Some(format!("review {} {}", task.key, task.title)),
+        attempt: task.attempts + 1,
+        log_path: Some(log_path.to_string_lossy().to_string()),
+        native_session_id: None,
+    })?;
+    let request = ExecutionRequest {
+        cwd: workspace
+            .git
+            .as_ref()
+            .and_then(|git| git.toplevel().ok())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(&project.root_path)),
+        prompt,
+        model: None,
+        resume_session: None,
+        timeout: Duration::from_secs(30 * 60),
+        prompt_file: None,
+        allowed_commands: Vec::new(),
+        read_only: true,
+    };
+    let outcome = executor.execute(&request, Some(&log_path), cancel, &mut |_| {}, &mut || {});
+    let review = parse_review(outcome.final_message.as_deref());
+    engine.store.finish_session(
+        &session.id,
+        &SessionOutcome {
+            status: Some(session_status(&outcome)),
+            exit_reason: outcome
+                .failure
+                .as_ref()
+                .map(|f| format!("{}: {}", f.kind.as_str(), f.message)),
+            native_session_id: outcome.native_session_id.clone(),
+            model: outcome.model.clone(),
+            usage: outcome.usage.clone(),
+            files_changed: Vec::new(),
+            summary: review.as_ref().map(|r| r.summary.clone()),
+        },
+    )?;
+    if let Some(failure) = outcome.failure {
+        return Ok(ReviewOutcome::Unavailable(format!(
+            "{}: {}",
+            failure.kind.as_str(),
+            failure.message
+        )));
+    }
+    Ok(match review {
+        Some(review) if review.verdict == Verdict::Approve => {
+            ReviewOutcome::Approved(review.summary)
+        }
+        Some(review) => {
+            let mut findings = review.findings;
+            if findings.is_empty() {
+                findings.push(review.summary);
+            }
+            ReviewOutcome::ChangesRequested(findings)
+        }
+        None => ReviewOutcome::Unavailable("the reviewer did not return a verdict".into()),
+    })
 }
 
 #[cfg(test)]
