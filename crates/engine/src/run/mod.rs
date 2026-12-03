@@ -1369,6 +1369,16 @@ fn run_task(
                 false,
                 serde_json::Value::Null,
             )?;
+            event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "task.blocked",
+                format!("{} blocked: {reason}", task.key),
+                serde_json::json!({ "reason": reason }),
+            );
             (engine.notify)(&Notice::TaskBlocked {
                 key: task.key.clone(),
                 reason,

@@ -4,7 +4,7 @@ import type { TaskRow } from "./api";
 import { compactNumber, projectsSentence, relative } from "./format";
 import { href, parseRoute } from "./hooks";
 import { parseBlocks, safeHref } from "./markdown";
-import { phaseName } from "./views/Overview";
+import { eventState, phaseName, verificationLabel } from "./views/Overview";
 import { groupOf, matches } from "./views/Tasks";
 
 const task = (overrides: Partial<TaskRow>): TaskRow => ({
@@ -88,5 +88,23 @@ describe("formatting", () => {
     const now = new Date("2026-11-30T12:00:00Z");
     expect(relative("2026-11-30T11:50:00Z", now)).toBe("10 min ago");
     expect(relative("2026-11-30T11:59:30Z", now)).toBe("just now");
+  });
+});
+
+describe("overview facts", () => {
+  const base = { gates: 2, gates_trusted: true, checks: 0, failing_checks: 0 };
+
+  it("describes verification from configuration and history", () => {
+    expect(verificationLabel({ ...base, gates: 0 })).toBe("None configured");
+    expect(verificationLabel({ ...base, gates_trusted: false })).toBe("Not approved");
+    expect(verificationLabel(base)).toBe("2 gates, not run yet");
+    expect(verificationLabel({ ...base, checks: 2, failing_checks: 1 })).toBe("1 failing");
+    expect(verificationLabel({ ...base, checks: 2 })).toBe("Passing");
+  });
+
+  it("maps events to states", () => {
+    expect(eventState("task.completed")).toBe("completed");
+    expect(eventState("task.blocked")).toBe("failed");
+    expect(eventState("task.continued")).toBe("waiting");
   });
 });
