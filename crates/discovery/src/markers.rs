@@ -248,6 +248,22 @@ pub fn detect(directory: &Path) -> Detection {
     }
     if file("CMakeLists.txt").is_file() || file("meson.build").is_file() {
         detection.add(&["c/c++"]);
+        let build = std::fs::read_to_string(file("CMakeLists.txt"))
+            .or_else(|_| std::fs::read_to_string(file("meson.build")))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let graphics = [
+            "vulkan", "opengl", "glfw", "sdl2", "sdl3", "directx", "d3d12", "metal",
+        ]
+        .iter()
+        .any(|library| build.contains(library));
+        if graphics {
+            if file("engine").is_dir() || build.contains("engine") {
+                detection.profiles.insert(ProjectProfile::GameEngine);
+            } else {
+                detection.profiles.insert(ProjectProfile::Graphics);
+            }
+        }
     }
     if file("project.godot").is_file() {
         detection.add(&["godot"]);
@@ -378,6 +394,31 @@ mod tests {
         assert!(detection.profiles.contains(&ProjectProfile::Cli));
         assert!(detection.profiles.contains(&ProjectProfile::Game));
         assert_eq!(detection.manifest_description.as_deref(), Some("A tool"));
+    }
+
+    #[test]
+    fn detects_graphics_and_engine_profiles_from_cmake() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("CMakeLists.txt"),
+            "project(Viewer)
+find_package(Vulkan REQUIRED)
+",
+        )
+        .expect("write");
+        let viewer = detect(dir.path());
+        assert!(viewer.profiles.contains(&ProjectProfile::Graphics));
+        assert!(!viewer.profiles.contains(&ProjectProfile::GameEngine));
+        std::fs::create_dir(dir.path().join("engine")).expect("mkdir");
+        let engine = detect(dir.path());
+        assert!(engine.profiles.contains(&ProjectProfile::GameEngine));
+        std::fs::write(
+            dir.path().join("CMakeLists.txt"),
+            "project(Tool)
+",
+        )
+        .expect("write");
+        assert!(detect(dir.path()).profiles.is_empty());
     }
 
     #[test]
