@@ -14,6 +14,27 @@ use crate::output::Style;
 
 const MAX_PROMPT_CHARS: usize = 400_000;
 
+fn describe_sources(sources: &[String]) -> String {
+    if sources.len() <= 3 {
+        return sources.join(", ");
+    }
+    let mut prefix = sources[0].as_str();
+    for source in &sources[1..] {
+        while !source.starts_with(prefix) {
+            prefix = match prefix.trim_end_matches('/').rfind('/') {
+                Some(index) => &prefix[..=index],
+                None => "",
+            };
+        }
+    }
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.is_empty() {
+        format!("{} files", sources.len())
+    } else {
+        format!("{} files under {prefix}", sources.len())
+    }
+}
+
 fn render(plan: &ImportPlan, applied: bool, style: &Style) -> String {
     let mark = |change: Change| {
         if change == Change::New {
@@ -25,7 +46,7 @@ fn render(plan: &ImportPlan, applied: bool, style: &Style) -> String {
     let mut lines = vec![format!(
         "{} {}",
         style.bold("Plan from"),
-        plan.sources.join(", ")
+        describe_sources(&plan.sources)
     )];
     if !plan.milestones.is_empty() {
         lines.push(format!("\n{}", style.bold("Milestones")));
@@ -334,4 +355,32 @@ pub fn bootstrap(app: &mut App, agent: Option<String>, apply: bool) -> CliResult
     };
     let parsed = planning_session(app, &provider, &prompt, "PROJECT_BOOTSTRAP")?;
     finish(app, vec!["PROJECT_BOOTSTRAP".into()], parsed, apply, &[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe_sources;
+
+    #[test]
+    fn many_sources_are_summarized_by_their_common_folder() {
+        let sources: Vec<String> = [
+            "docs/a/one.md",
+            "docs/a/two.md",
+            "docs/b/three.md",
+            "docs/four.md",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(describe_sources(&sources), "4 files under docs");
+        assert_eq!(
+            describe_sources(&sources[..2]),
+            "docs/a/one.md, docs/a/two.md"
+        );
+        let unrelated: Vec<String> = ["a.md", "b.md", "c.md", "d.md"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(describe_sources(&unrelated), "4 files");
+    }
 }

@@ -4,6 +4,26 @@ import { compactNumber, duration, plural, priorityLabel, relative, titleCase } f
 import { href, useApi } from "../hooks";
 import { ProviderBadge, StatusIcon } from "../icons";
 
+export function eventState(kind: string): string {
+  if (kind === "task.completed" || kind === "git.commit") return "completed";
+  if (kind === "task.attempt_failed" || kind === "task.blocked" || kind === "run.interrupted") return "failed";
+  return "waiting";
+}
+
+type VerificationFacts = { gates: number; gates_trusted: boolean; checks: number; failing_checks: number };
+
+export function verificationLabel(about: VerificationFacts): string {
+  if (about.gates === 0) return "None configured";
+  if (!about.gates_trusted) return "Not approved";
+  if (about.checks === 0) return `${about.gates} ${about.gates === 1 ? "gate" : "gates"}, not run yet`;
+  if (about.failing_checks > 0) return `${about.failing_checks} failing`;
+  return "Passing";
+}
+
+function verificationBlocked(about: VerificationFacts): boolean {
+  return (about.gates > 0 && !about.gates_trusted) || about.failing_checks > 0;
+}
+
 export function phaseName(title: string): string {
   return title.replace(/^(phase|milestone|stage)\s*\d+\s*[—:–-]\s*/i, "").replace(/\s*\(§[^)]*\)\s*$/, "").trim() || title;
 }
@@ -142,7 +162,7 @@ export function OverviewView({ slug }: { slug: string }) {
             <ul className="timeline">
               {data.recently.map((event, index) => (
                 <li key={index}>
-                  <StatusIcon state={event.kind === "task.completed" || event.kind === "git.commit" ? "completed" : event.kind === "task.attempt_failed" ? "failed" : "waiting"} />
+                  <StatusIcon state={eventState(event.kind)} />
                   <div>
                     {event.message}
                     <time dateTime={event.at}>{relative(event.at)}</time>
@@ -155,9 +175,7 @@ export function OverviewView({ slug }: { slug: string }) {
           <ul className="facts">
             <li>
               <span>Verification</span>
-              <span className={data.about.failing_checks > 0 ? "tone-blocked" : undefined}>
-                {data.about.checks === 0 ? "No gates" : data.about.failing_checks > 0 ? `${data.about.failing_checks} failing` : "Passing"}
-              </span>
+              <span className={verificationBlocked(data.about) ? "tone-blocked" : undefined}>{verificationLabel(data.about)}</span>
             </li>
             <li>
               <span>Repository</span>
