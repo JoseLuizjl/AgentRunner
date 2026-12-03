@@ -91,7 +91,10 @@ impl TaskStatus {
                 next,
                 Verifying | Retrying | Failed | Blocked | Waiting | Pending | Cancelled | Completed
             ),
-            Verifying => matches!(next, Completed | Retrying | Failed | Pending | Cancelled),
+            Verifying => matches!(
+                next,
+                Completed | Retrying | Failed | Pending | Cancelled | Blocked
+            ),
             Retrying => matches!(next, Running | Blocked | Cancelled | Pending | Completed),
             Waiting => matches!(next, Running | Pending | Retrying | Blocked | Cancelled),
             Blocked => matches!(next, Pending | Cancelled | Completed),

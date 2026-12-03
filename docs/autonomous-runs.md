@@ -66,6 +66,21 @@ agent-runner daemon install --yes    # Task Scheduler on Windows, a systemd user
 
 A run that gets interrupted three times without making progress in between (`runs.max_auto_resumes`) is left alone until you run `agent-runner resume`, so a crash loop doesn't keep restarting it. Set `runs.auto_resume_after_restart = false` to resume interrupted runs only by hand.
 
+## Isolated and parallel runs
+
+By default a run works in your checkout. With `--isolate`, it works in its own git worktree under the data directory instead, so your working tree and current branch are never touched:
+
+```sh
+agent-runner start --provider codex --isolate
+agent-runner start --provider codex --parallel 3
+```
+
+Each task gets a branch named `agent-runner/<task key>`, created from `agent-runner/integration`, which itself starts at your current `HEAD` the first time. When a task is verified, its branch is merged into `agent-runner/integration` and deleted. Review that branch and merge it like any other. Unfinished sessions commit their work to the task branch, so a continuation picks up the same state even when another worktree runs it. If merging a verified task conflicts with work already on the integration branch, the merge is aborted and the task is blocked with the conflicting files listed; the work stays on its branch.
+
+`--parallel N` (up to 8) starts N isolated runs in the background, each with its own worktree. They share the backlog and never take the same task. Dependent tasks wait until their prerequisites are merged, so they start from the merged result.
+
+Each worktree is kept between tasks, so ignored build directories survive and builds after the first one are incremental. The first task in a new worktree pays for a full build. Isolation needs a git repository; verification commands run inside the worktree.
+
 ## Single requests
 
 `build`, `fix`, `improve`, `polish`, `refactor`, `optimize`, `test`, `review`, `audit`, `research` and `design --mode audit|redesign|implement|validate` create one task with instructions for that kind of work and run it straight away. Pass `--no-run` to only create the task. These commands don't create milestones or features. `review`, `audit`, `research` and the audit and validate design modes tell the agent not to change code.

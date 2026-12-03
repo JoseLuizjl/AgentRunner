@@ -37,6 +37,13 @@ enum Step {
     SilentWith {
         file: &'static str,
     },
+    CompleteAfter {
+        file: &'static str,
+        millis: u64,
+    },
+    ConflictWithIntegration {
+        file: &'static str,
+    },
     Claim,
     Say(&'static str),
 }
@@ -132,6 +139,39 @@ impl AgentExecutor for FakeAgent {
                 ExecutionOutcome {
                     succeeded: true,
                     final_message: Some("I'll continue with the next part.".into()),
+                    files_touched: vec![file.to_string()],
+                    ..ExecutionOutcome::default()
+                }
+            }
+            Step::ConflictWithIntegration { file } => {
+                std::fs::write(
+                    request.cwd.join(file),
+                    "from the task
+",
+                )
+                .expect("write");
+                let integration = request.cwd.parent().expect("parent").join("integration");
+                std::fs::write(
+                    integration.join(file),
+                    "from someone else
+",
+                )
+                .expect("write");
+                git(&integration, &["add", file]);
+                git(&integration, &["commit", "-q", "-m", "concurrent change"]);
+                ExecutionOutcome {
+                    succeeded: true,
+                    final_message: Some(report("completed", &format!("wrote {file}"))),
+                    files_touched: vec![file.to_string()],
+                    ..ExecutionOutcome::default()
+                }
+            }
+            Step::CompleteAfter { file, millis } => {
+                std::thread::sleep(std::time::Duration::from_millis(millis));
+                std::fs::write(request.cwd.join(file), "content").expect("write");
+                ExecutionOutcome {
+                    succeeded: true,
+                    final_message: Some(report("completed", &format!("wrote {file}"))),
                     files_touched: vec![file.to_string()],
                     ..ExecutionOutcome::default()
                 }
@@ -280,9 +320,19 @@ fn run_with(
     options: DriveOptions,
     budget: RunBudget,
 ) -> (Run, Vec<Notice>, Vec<String>) {
+    run_scoped(h, agent, options, budget, RunScope::default())
+}
+
+fn run_scoped(
+    h: &mut Harness,
+    agent: FakeAgent,
+    options: DriveOptions,
+    budget: RunBudget,
+    scope: RunScope,
+) -> (Run, Vec<Notice>, Vec<String>) {
     let request = RunRequest {
         provider: "fake".into(),
-        scope: RunScope::default(),
+        scope,
         budget,
         workflow: "default".into(),
         allow_provider_fallback: false,
@@ -1013,6 +1063,165 @@ fn agents_receive_the_original_prompt_while_the_saved_copy_is_redacted() {
     assert!(!text.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"));
 }
 
+fn git_output(root: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("git");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn isolated_runs_work_in_their_own_worktree_and_merge_verified_tasks() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let first = add_task(&mut h, "Schema", Priority::High, None, 1);
+    let second = add_task(&mut h, "API", Priority::High, Some(first), 1);
+    let agent = FakeAgent::new(vec![
+        Step::Partial {
+            file: "schema.sql",
+            contents: "create table users;",
+        },
+        Step::Complete {
+            file: "schema2.sql",
+            remove: None,
+        },
+        Step::Complete {
+            file: "api.rs",
+            remove: None,
+        },
+    ]);
+    let scope = RunScope {
+        worktree_slot: Some(1),
+        ..RunScope::default()
+    };
+    let (run, notices, prompts) = run_scoped(
+        &mut h,
+        agent,
+        DriveOptions::default(),
+        RunBudget::default(),
+        scope,
+    );
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    for id in [first, second] {
+        let task = h.store.task(id).expect("task");
+        assert_eq!(task.status, TaskStatus::Completed);
+        assert_eq!(task.completion_source, Some(CompletionSource::Verified));
+    }
+    assert!(prompts[1].contains("Continuing earlier work"));
+    for file in ["schema.sql", "schema2.sql", "api.rs"] {
+        assert!(
+            !h.root.join(file).exists(),
+            "{file} must not appear in the user's checkout"
+        );
+    }
+    assert_eq!(
+        git_output(
+            &h.root,
+            &["status", "--porcelain", "--", ".", ":!.agent-runner"]
+        ),
+        "",
+        "the user's checkout is unchanged"
+    );
+    let merged = git_output(
+        &h.root,
+        &["ls-tree", "-r", "--name-only", "agent-runner/integration"],
+    );
+    for file in ["schema.sql", "schema2.sql", "api.rs"] {
+        assert!(
+            merged.lines().any(|line| line == file),
+            "{file} missing from integration: {merged}"
+        );
+    }
+    let log = git_output(&h.root, &["log", "--format=%s", "agent-runner/integration"]);
+    assert!(
+        log.contains("wip(LOO-1)"),
+        "unfinished work is saved on the task branch: {log}"
+    );
+    assert!(log.contains("Merge LOO-2: API"), "{log}");
+    assert_eq!(
+        git_output(&h.root, &["branch", "--list", "agent-runner/loo-*"]),
+        ""
+    );
+}
+
+#[test]
+fn parallel_isolated_runs_split_independent_tasks() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let left = add_task(&mut h, "Left", Priority::High, None, 1);
+    let right = add_task(&mut h, "Right", Priority::High, None, 1);
+    let database = h.paths.database();
+    let paths = h.paths.clone();
+    let project = h.project.clone();
+    let workers: Vec<_> = [(1u32, "slot-one.txt"), (2u32, "slot-two.txt")]
+        .into_iter()
+        .map(|(slot, file)| {
+            let database = database.clone();
+            let paths = paths.clone();
+            let project = project.clone();
+            std::thread::spawn(move || {
+                let mut store = Store::open(&database).expect("store");
+                let request = RunRequest {
+                    provider: "fake".into(),
+                    scope: RunScope {
+                        worktree_slot: Some(slot),
+                        ..RunScope::default()
+                    },
+                    budget: RunBudget::default(),
+                    workflow: "default".into(),
+                    allow_provider_fallback: false,
+                };
+                let run = create_run(&mut store, &project, &request).expect("run");
+                let agent = std::sync::Arc::new(FakeAgent::new(vec![Step::CompleteAfter {
+                    file,
+                    millis: 1_500,
+                }]));
+                let factory = move |_name: &str| -> Result<Box<dyn AgentExecutor>, String> {
+                    Ok(Box::new(Shared(agent.clone())))
+                };
+                let mut notify = |_: &Notice| {};
+                let mut engine = Engine {
+                    store: &mut store,
+                    paths: &paths,
+                    executors: &factory,
+                    notify: &mut notify,
+                };
+                drive(&mut engine, &run.id, &DriveOptions::default()).expect("drive")
+            })
+        })
+        .collect();
+    for worker in workers {
+        let run = worker.join().expect("worker");
+        let finished = h
+            .store
+            .recent_events(Some(h.project.id), None, 50)
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "run.finished" && e.run_id.as_deref() == Some(run.id.as_str()))
+            .map(|e| e.message)
+            .collect::<Vec<_>>();
+        assert_ne!(run.status, RunStatus::Failed, "{finished:?}");
+    }
+    for id in [left, right] {
+        assert_eq!(status(&h, id), TaskStatus::Completed);
+    }
+    let sessions = h
+        .store
+        .list_sessions(Some(h.project.id), 10)
+        .expect("sessions");
+    assert_eq!(sessions.len(), 2, "each task ran exactly once");
+    let merged = git_output(
+        &h.root,
+        &["ls-tree", "-r", "--name-only", "agent-runner/integration"],
+    );
+    assert!(
+        merged.contains("slot-one.txt") && merged.contains("slot-two.txt"),
+        "{merged}"
+    );
+}
+
 #[test]
 fn sessions_of_a_crashed_run_are_marked_interrupted() {
     let mut h = harness(vec![]);
@@ -1053,6 +1262,119 @@ fn sessions_of_a_crashed_run_are_marked_interrupted() {
         .expect("session");
     assert_eq!(session.status, SessionStatus::Interrupted);
     assert!(session.ended_at.is_some());
+}
+
+#[test]
+fn a_merge_conflict_blocks_the_task_instead_of_completing_it() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let task = add_task(&mut h, "Edit shared file", Priority::High, None, 1);
+    let scope = RunScope {
+        worktree_slot: Some(1),
+        ..RunScope::default()
+    };
+    let (run, notices, _) = run_scoped(
+        &mut h,
+        FakeAgent::new(vec![Step::ConflictWithIntegration { file: "shared.txt" }]),
+        DriveOptions::default(),
+        RunBudget::default(),
+        scope,
+    );
+    assert_ne!(run.status, RunStatus::Failed, "{notices:?}");
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.completion_source, None);
+    assert!(
+        task.blocked_reason
+            .is_some_and(|r| r.contains("shared.txt"))
+    );
+    assert!(git_output(&h.root, &["branch", "--list", "agent-runner/loo-1"]).contains("loo-1"));
+}
+
+#[test]
+fn unfinished_tasks_can_move_to_another_worktree() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let task = add_task(&mut h, "Two sessions", Priority::High, None, 1);
+    let first = RunScope {
+        worktree_slot: Some(1),
+        ..RunScope::default()
+    };
+    let budget = RunBudget {
+        max_iterations: Some(1),
+        ..RunBudget::default()
+    };
+    run_scoped(
+        &mut h,
+        FakeAgent::new(vec![Step::Partial {
+            file: "part1.txt",
+            contents: "one",
+        }]),
+        DriveOptions::default(),
+        budget,
+        first,
+    );
+    assert_eq!(status(&h, task), TaskStatus::Pending);
+    let other = create_run(
+        &mut h.store,
+        &h.project,
+        &RunRequest {
+            provider: "fake".into(),
+            scope: RunScope::default(),
+            budget: RunBudget::default(),
+            workflow: "default".into(),
+            allow_provider_fallback: false,
+        },
+    )
+    .expect("other run");
+    assert!(h.store.claim_run(&other.id, 1, Utc::now()).expect("claim"));
+    let holder = isolation::SlotGuard::acquire(&h.paths, &h.project, &other.id, 1, |_| true)
+        .expect("hold slot 1");
+    let second = RunScope {
+        worktree_slot: Some(1),
+        ..RunScope::default()
+    };
+    let (run, notices, prompts) = run_scoped(
+        &mut h,
+        FakeAgent::new(vec![Step::Complete {
+            file: "part2.txt",
+            remove: None,
+        }]),
+        DriveOptions::default(),
+        RunBudget::default(),
+        second,
+    );
+    drop(holder);
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    assert_eq!(run.scope.worktree_slot, Some(2), "slot 1 was taken");
+    assert!(prompts[0].contains("Continuing earlier work"));
+    let merged = git_output(
+        &h.root,
+        &["ls-tree", "-r", "--name-only", "agent-runner/integration"],
+    );
+    assert!(
+        merged.contains("part1.txt") && merged.contains("part2.txt"),
+        "{merged}"
+    );
+}
+
+#[test]
+fn worktree_slots_are_exclusive_and_reclaimed_from_dead_runs() {
+    let h = harness(vec![]);
+    let a = isolation::SlotGuard::acquire(&h.paths, &h.project, "run-a", 1, |_| true).expect("a");
+    let b = isolation::SlotGuard::acquire(&h.paths, &h.project, "run-b", 1, |_| true).expect("b");
+    assert_eq!((a.slot, b.slot), (1, 2));
+    drop(a);
+    let c = isolation::SlotGuard::acquire(&h.paths, &h.project, "run-c", 1, |_| true).expect("c");
+    assert_eq!(c.slot, 1);
+    let stale =
+        isolation::SlotGuard::acquire(&h.paths, &h.project, "run-d", 2, |holder| holder != "run-b")
+            .expect("d");
+    assert_eq!(
+        stale.slot, 2,
+        "a slot held by a run that is no longer active is reused"
+    );
+    drop((b, c, stale));
 }
 
 #[test]

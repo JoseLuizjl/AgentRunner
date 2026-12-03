@@ -126,6 +126,7 @@ fn run_checks(app: &mut App) -> Vec<Check> {
     for (name, program) in [
         ("claude code", "claude"),
         ("codex", "codex"),
+        ("antigravity", "agy"),
         ("gemini cli", "gemini"),
         ("opencode", "opencode"),
         ("aider", "aider"),

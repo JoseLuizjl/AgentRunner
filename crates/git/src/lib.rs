@@ -335,6 +335,84 @@ impl Git {
         self.raw(&commit)?;
         Ok(self.head())
     }
+
+    pub fn branch_exists(&self, name: &str) -> bool {
+        self.raw(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{name}"),
+        ])
+        .is_ok()
+    }
+
+    pub fn create_branch(&self, name: &str, start: &str) -> GitResult<()> {
+        self.raw(&["branch", name, start]).map(|_| ())
+    }
+
+    pub fn delete_branch(&self, name: &str) -> GitResult<()> {
+        self.raw(&["branch", "-D", name]).map(|_| ())
+    }
+
+    pub fn add_worktree(&self, path: &Path, branch: Option<&str>, start: &str) -> GitResult<()> {
+        let path = path.to_string_lossy().to_string();
+        match branch {
+            Some(branch) => self.raw(&["worktree", "add", &path, branch]),
+            None => self.raw(&["worktree", "add", "--detach", &path, start]),
+        }
+        .map(|_| ())
+    }
+
+    pub fn switch_to(&self, branch: &str, start: &str) -> GitResult<()> {
+        if self.branch_exists(branch) {
+            self.raw(&["checkout", "-q", "-f", branch])?;
+        } else {
+            self.raw(&["checkout", "-q", "-f", "-B", branch, start])?;
+        }
+        self.raw(&["clean", "-q", "-fd"]).map(|_| ())
+    }
+
+    pub fn detach_at(&self, start: &str) -> GitResult<()> {
+        self.raw(&["checkout", "-q", "-f", "--detach", start])?;
+        self.raw(&["clean", "-q", "-fd"]).map(|_| ())
+    }
+
+    pub fn commit_all(&self, message: &str) -> GitResult<Option<String>> {
+        self.raw(&["add", "-A"])?;
+        if self
+            .raw(&["diff", "--cached", "--name-only"])?
+            .trim()
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        self.raw(&["commit", "-q", "--no-verify", "-m", message])?;
+        Ok(self.head())
+    }
+
+    pub fn merge_no_ff(&self, branch: &str, message: &str) -> GitResult<MergeOutcome> {
+        match self.raw(&["merge", "--no-ff", "--no-edit", "-m", message, branch]) {
+            Ok(_) => Ok(MergeOutcome::Merged(self.head().unwrap_or_default())),
+            Err(error) => {
+                let conflicts: Vec<String> = self
+                    .raw(&["diff", "--name-only", "--diff-filter=U"])
+                    .map(|text| text.lines().map(str::to_string).collect())
+                    .unwrap_or_default();
+                let _ = self.raw(&["merge", "--abort"]);
+                if conflicts.is_empty() {
+                    Err(error)
+                } else {
+                    Ok(MergeOutcome::Conflict(conflicts))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    Merged(String),
+    Conflict(Vec<String>),
 }
 
 pub fn parse_status(text: &str) -> Status {
@@ -486,5 +564,67 @@ mod tests {
         }
         let dir = tempfile::tempdir().expect("tempdir");
         assert!(Git::open(dir.path()).is_err());
+    }
+
+    #[test]
+    fn worktrees_branches_and_merges() {
+        if find_executable("git").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).expect("mkdir");
+        let git_cmd = |cwd: &Path, args: &[&str]| {
+            run(&ProcessSpec::new("git").args(args.iter().copied()).cwd(cwd)).expect("git");
+        };
+        git_cmd(&repo, &["init", "-q", "-b", "main"]);
+        git_cmd(&repo, &["config", "user.email", "test@example.com"]);
+        git_cmd(&repo, &["config", "user.name", "Test"]);
+        git_cmd(&repo, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(repo.join("shared.txt"), "base\n").expect("write");
+        let main = Git::open(&repo).expect("open");
+        main.commit_all("base").expect("commit").expect("sha");
+        main.create_branch("integration", "HEAD").expect("branch");
+        assert!(main.branch_exists("integration"));
+
+        let integration_path = dir.path().join("integration");
+        main.add_worktree(&integration_path, Some("integration"), "integration")
+            .expect("integration worktree");
+        let slot_path = dir.path().join("slot");
+        main.add_worktree(&slot_path, None, "integration")
+            .expect("slot");
+        let slot = Git::open(&slot_path).expect("slot git");
+        let integration = Git::open(&integration_path).expect("integration git");
+
+        slot.switch_to("task-a", "integration").expect("task a");
+        std::fs::write(slot_path.join("a.txt"), "a").expect("write");
+        slot.commit_all("task a").expect("commit").expect("sha");
+        slot.detach_at("integration").expect("detach");
+        assert!(matches!(
+            integration.merge_no_ff("task-a", "merge a").expect("merge"),
+            MergeOutcome::Merged(_)
+        ));
+        assert!(integration_path.join("a.txt").exists());
+        main.delete_branch("task-a").expect("delete");
+
+        slot.switch_to("task-b", "integration").expect("task b");
+        std::fs::write(slot_path.join("shared.txt"), "from b\n").expect("write");
+        slot.commit_all("task b").expect("commit");
+        std::fs::write(integration_path.join("shared.txt"), "from integration\n").expect("write");
+        integration.commit_all("concurrent change").expect("commit");
+        slot.detach_at("integration").expect("detach");
+        match integration.merge_no_ff("task-b", "merge b").expect("merge") {
+            MergeOutcome::Conflict(files) => assert_eq!(files, vec!["shared.txt".to_string()]),
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+        assert!(
+            integration.status().expect("status").changes.is_empty(),
+            "merge was aborted"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("shared.txt")).expect("read"),
+            "base\n",
+            "the main checkout is never touched"
+        );
     }
 }
