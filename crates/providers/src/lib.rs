@@ -1,4 +1,5 @@
 mod adapter;
+mod antigravity;
 mod classify;
 mod claude;
 mod codex;
@@ -25,7 +26,7 @@ pub use types::{
     ProbeReport, ProviderEvent, SupportLevel,
 };
 
-pub const BUILT_IN: &[&str] = &["claude", "codex"];
+pub const BUILT_IN: &[&str] = &["claude", "codex", "antigravity"];
 
 pub const NOT_YET_VALIDATED: &[(&str, &str)] = &[
     ("gemini", "Gemini CLI"),
@@ -33,7 +34,6 @@ pub const NOT_YET_VALIDATED: &[(&str, &str)] = &[
     ("aider", "Aider"),
     ("cursor-agent", "Cursor CLI"),
     ("grok", "Grok CLI"),
-    ("antigravity", "Google Antigravity"),
 ];
 
 #[derive(Debug, Error)]
@@ -74,6 +74,9 @@ fn adapter_for(name: &str, config: &ProviderConfig) -> Result<Box<dyn Adapter>, 
         })),
         ("claude", _) | (_, Some("claude")) => Ok(Box::new(claude::ClaudeCode)),
         ("codex", _) | (_, Some("codex")) => Ok(Box::new(codex::Codex)),
+        ("antigravity" | "agy", _) | (_, Some("antigravity")) => {
+            Ok(Box::new(antigravity::Antigravity))
+        }
         _ => Err(ProviderError::Unknown {
             name: name.to_string(),
         }),
