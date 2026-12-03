@@ -11,7 +11,26 @@ pub struct AppConfig {
     pub default_provider: Option<String>,
     pub runs: RunDefaults,
     pub dashboard: DashboardConfig,
+    pub memory: MemoryConfig,
     pub providers: BTreeMap<String, ProviderConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemoryConfig {
+    pub embeddings: Option<String>,
+    pub model: String,
+    pub url: String,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        MemoryConfig {
+            embeddings: None,
+            model: "all-minilm".to_string(),
+            url: "http://127.0.0.1:11434".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -63,6 +63,55 @@ pub fn run(app: &mut App, command: MemoryCommand) -> CliResult {
                 });
         }
         MemoryCommand::Search { query, kind, limit } => {
+            let embedder =
+                agent_runner_engine::semantic::Embedder::from_config(&app.config.memory)?;
+            if kind.is_empty()
+                && let Some(embedder) = embedder
+            {
+                let result = agent_runner_engine::knowledge::search_with(
+                    app.store()?,
+                    &project,
+                    &query,
+                    limit,
+                    Some(&embedder),
+                )?;
+                if let Some(note) = &result.note {
+                    app.out.progress(note);
+                }
+                let hits: Vec<_> = result
+                    .hits
+                    .into_iter()
+                    .filter(|hit| hit.reference.starts_with("memory:"))
+                    .take(limit)
+                    .collect();
+                app.out.emit(&hits, |style| {
+                    if hits.is_empty() {
+                        return "No memories matched.".to_string();
+                    }
+                    hits.iter()
+                        .map(|hit| {
+                            let score = hit
+                                .similarity
+                                .map(|s| format!(" {:.2}", s))
+                                .unwrap_or_default();
+                            format!(
+                                "{:<12} {:<22}{} {}
+       {}",
+                                hit.reference,
+                                style.dim(&hit.kind),
+                                style.dim(&score),
+                                style.bold(&hit.title),
+                                style.dim(&hit.snippet)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(
+                            "
+",
+                        )
+                });
+                return Ok(());
+            }
             let hits = app
                 .store()?
                 .search_memories(project.id, &query, &kinds(&kind)?, limit)?;

@@ -23,6 +23,7 @@ pub use tasks::{
 const MIGRATIONS: &[(i64, &str)] = &[
     (1, include_str!("../migrations/0001_initial.sql")),
     (2, include_str!("../migrations/0002_continuations.sql")),
+    (3, include_str!("../migrations/0003_memory_embeddings.sql")),
 ];
 
 #[derive(Debug, Error)]

@@ -18,6 +18,8 @@ pub struct KnowledgeHit {
     pub kind: String,
     pub title: String,
     pub snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub similarity: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -45,6 +47,7 @@ pub fn search(
             kind: format!("memory/{}", hit.memory.kind),
             title: hit.memory.title,
             snippet: hit.snippet,
+            similarity: None,
         });
     }
     for hit in store.search_documents(project.id, query, limit)? {
@@ -56,6 +59,7 @@ pub fn search(
                 .title
                 .unwrap_or_else(|| hit.document.path.clone()),
             snippet: hit.snippet,
+            similarity: None,
         });
     }
     let terms: Vec<String> = query
@@ -83,12 +87,73 @@ pub fn search(
                         .chars()
                         .take(160)
                         .collect(),
+                    similarity: None,
                 });
             }
         }
     }
     hits.truncate(limit.max(1) * 3);
     Ok(hits)
+}
+
+pub struct SemanticSearch {
+    pub hits: Vec<KnowledgeHit>,
+    pub semantic: bool,
+    pub note: Option<String>,
+}
+
+pub fn search_with(
+    store: &mut Store,
+    project: &Project,
+    query: &str,
+    limit: usize,
+    embedder: Option<&crate::semantic::Embedder>,
+) -> EngineResult<SemanticSearch> {
+    let lexical = search(store, project, query, limit)?;
+    let Some(embedder) = embedder else {
+        return Ok(SemanticSearch {
+            hits: lexical,
+            semantic: false,
+            note: None,
+        });
+    };
+    let ranked = crate::semantic::sync(store, embedder, project.id, 500)
+        .and_then(|_| crate::semantic::rank(store, embedder, project.id, query, limit));
+    let ranked = match ranked {
+        Ok(ranked) => ranked,
+        Err(error) => {
+            return Ok(SemanticSearch {
+                hits: lexical,
+                semantic: false,
+                note: Some(format!(
+                    "semantic search unavailable, showing full-text results: {error}"
+                )),
+            });
+        }
+    };
+    let mut hits: Vec<KnowledgeHit> = ranked
+        .into_iter()
+        .map(|(memory, similarity)| KnowledgeHit {
+            reference: format!("memory:{}", memory.id),
+            kind: format!("memory/{}", memory.kind),
+            title: memory.title,
+            snippet: memory.body.chars().take(160).collect(),
+            similarity: Some(similarity),
+        })
+        .collect();
+    for hit in lexical {
+        if !hits
+            .iter()
+            .any(|existing| existing.reference == hit.reference)
+        {
+            hits.push(hit);
+        }
+    }
+    Ok(SemanticSearch {
+        hits,
+        semantic: true,
+        note: None,
+    })
 }
 
 fn limit_body(body: String) -> (String, bool) {
