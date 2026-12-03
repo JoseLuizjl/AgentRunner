@@ -1028,7 +1028,23 @@ fn session_status(outcome: &ExecutionOutcome) -> SessionStatus {
 
 fn session_paths(paths: &AppPaths, run_id: &str, task: &Task, attempt: u32) -> (PathBuf, PathBuf) {
     let directory = paths.sessions_dir().join(short(run_id));
-    let stem = format!("{}-attempt-{attempt}", task.key);
+    let base = if task.continuations == 0 {
+        format!("{}-attempt-{attempt}", task.key)
+    } else {
+        format!(
+            "{}-attempt-{attempt}-session-{}",
+            task.key,
+            task.continuations + 1
+        )
+    };
+    let mut stem = base.clone();
+    let mut suffix = 2;
+    while directory.join(format!("{stem}.log")).exists()
+        || directory.join(format!("{stem}.prompt.md")).exists()
+    {
+        stem = format!("{base}-{suffix}");
+        suffix += 1;
+    }
     (
         directory.join(format!("{stem}.log")),
         directory.join(format!("{stem}.prompt.md")),
