@@ -355,16 +355,29 @@ impl TaskTable {
             .iter()
             .map(|cell| plain_text(cell).to_lowercase())
             .collect();
-        let task = lower.iter().position(|cell| {
-            cell.starts_with("task") || cell == "title" || cell.starts_with("work item")
-        })?;
+        let is_id = |cell: &str| {
+            matches!(cell, "id" | "#" | "key" | "ref" | "ticket") || cell.ends_with(" id")
+        };
+        let id = lower.iter().position(|cell| is_id(cell));
+        let task = lower
+            .iter()
+            .enumerate()
+            .filter(|(index, cell)| Some(*index) != id && !is_id(cell))
+            .find(|(_, cell)| matches!(cell.as_str(), "title" | "task" | "name"))
+            .or_else(|| {
+                lower.iter().enumerate().find(|(index, cell)| {
+                    Some(*index) != id
+                        && !is_id(cell)
+                        && (cell.starts_with("task") || cell.starts_with("work item"))
+                })
+            })
+            .map(|(index, _)| index)?;
         let find = |test: &dyn Fn(&str) -> bool| {
             lower
                 .iter()
                 .enumerate()
-                .position(|(index, cell)| index != task && test(cell))
+                .position(|(index, cell)| index != task && Some(index) != id && test(cell))
         };
-        let id = find(&|cell| matches!(cell, "id" | "#" | "key" | "ref"));
         let depends = find(&|cell| {
             cell.contains("depend")
                 || cell.contains("prereq")
@@ -406,6 +419,15 @@ impl TaskTable {
                 }
             }
         }
+    }
+}
+
+fn table_priority(cell: &str) -> Priority {
+    match cell.trim().to_lowercase().as_str() {
+        "p0" | "critical" | "blocker" | "urgent" | "highest" => Priority::Critical,
+        "p1" | "high" => Priority::High,
+        "p3" | "p4" | "low" | "lowest" | "minor" | "nice to have" => Priority::Low,
+        _ => Priority::Medium,
     }
 }
 
@@ -520,7 +542,7 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
                 }
             }
             let priority = cell(active.priority)
-                .map(|p| extract_priority(&format!("({})", p.to_lowercase())).0)
+                .map(|p| table_priority(&p))
                 .unwrap_or(Priority::Medium);
             let completed = cell(active.status).is_some_and(|s| {
                 matches!(
@@ -1399,6 +1421,26 @@ mod tests {
         assert_eq!(requirements, vec!["Encrypt stored credentials"]);
         let tasks: Vec<&str> = spec.tasks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(tasks, vec!["Real task"]);
+    }
+
+    #[test]
+    fn task_tables_with_separate_id_and_title_columns_keep_titles_and_priorities() {
+        let text = "| Task ID | Title | Priority | Depends on |\n|---|---|---|---|\n| T-1 | Add login | high | |\n| T-2 | Add logout | P0 | T-1 |\n| T-3 | Polish copy | low | T-2 |\n";
+        let spec = parse_markdown("plan.md", text);
+        let titles: Vec<&str> = spec.tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["T-1: Add login", "T-2: Add logout", "T-3: Polish copy"]
+        );
+        let priorities: Vec<Priority> = spec.tasks.iter().map(|t| t.priority).collect();
+        assert_eq!(
+            priorities,
+            vec![Priority::High, Priority::Critical, Priority::Low]
+        );
+        assert_eq!(
+            spec.tasks[2].depends_on,
+            vec![spec.tasks[1].local_id.clone()]
+        );
     }
 
     #[test]
