@@ -106,12 +106,54 @@ pub struct ApplyReport {
     pub requirements_created: usize,
 }
 
-pub fn load_sources(path: &Path, project_root: &Path) -> EngineResult<Vec<(String, String)>> {
+#[derive(Debug, Default)]
+pub struct LoadedSources {
+    pub sources: Vec<(String, String)>,
+    pub warnings: Vec<String>,
+}
+
+fn is_pdf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+pub fn read_pdf_text(path: &Path) -> EngineResult<String> {
+    let bytes = std::fs::read(path)?;
+    let extracted = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(&bytes));
+    let text = match extracted {
+        Ok(Ok(text)) => text,
+        Ok(Err(error)) => {
+            return Err(EngineError::Invalid(format!(
+                "{} could not be read as a PDF: {error}",
+                path.display()
+            )));
+        }
+        Err(_) => {
+            return Err(EngineError::Invalid(format!(
+                "{} could not be read as a PDF: the parser failed on this file",
+                path.display()
+            )));
+        }
+    };
+    let text = text.replace('\u{c}', "\n\n");
+    if text.chars().filter(|c| !c.is_whitespace()).count() < 20 {
+        return Err(EngineError::Invalid(format!(
+            "{} has no extractable text; it is probably a scanned image. Run OCR on it or export it as text first",
+            path.display()
+        )));
+    }
+    Ok(text)
+}
+
+pub fn load_sources(path: &Path, project_root: &Path) -> EngineResult<LoadedSources> {
     let is_text = |path: &Path| {
         path.extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| {
-                matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt")
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "md" | "markdown" | "txt" | "pdf"
+                )
             })
     };
     let mut files: Vec<PathBuf> = Vec::new();
@@ -133,15 +175,6 @@ pub fn load_sources(path: &Path, project_root: &Path) -> EngineResult<Vec<(Strin
         }
         files.sort();
     } else if path.is_file() {
-        if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-        {
-            return Err(EngineError::Invalid(
-                "PDF import is not supported yet; convert the document to Markdown or text first"
-                    .into(),
-            ));
-        }
         files.push(path.to_path_buf());
     } else {
         return Err(EngineError::NotFound(format!(
@@ -151,19 +184,31 @@ pub fn load_sources(path: &Path, project_root: &Path) -> EngineResult<Vec<(Strin
     }
     let root = agent_runner_config::normalize_path(project_root)
         .unwrap_or_else(|_| project_root.to_path_buf());
-    let mut sources = Vec::new();
+    let single = files.len() == 1 && path.is_file();
+    let mut loaded = LoadedSources::default();
     for file in files {
-        let text = std::fs::read_to_string(&file).map_err(|error| {
-            EngineError::Invalid(format!("{} is not readable text: {error}", file.display()))
-        })?;
+        let text = if is_pdf(&file) {
+            match read_pdf_text(&file) {
+                Ok(text) => text,
+                Err(error) if !single => {
+                    loaded.warnings.push(error.to_string());
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            std::fs::read_to_string(&file).map_err(|error| {
+                EngineError::Invalid(format!("{} is not readable text: {error}", file.display()))
+            })?
+        };
         let canonical = agent_runner_config::normalize_path(&file).unwrap_or_else(|_| file.clone());
         let label = canonical
             .strip_prefix(&root)
             .map(|relative| relative.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|_| canonical.to_string_lossy().replace('\\', "/"));
-        sources.push((label, text));
+        loaded.sources.push((label, text));
     }
-    Ok(sources)
+    Ok(loaded)
 }
 
 fn fence_marker(line: &str) -> Option<(char, usize)> {
@@ -679,6 +724,13 @@ pub fn parse_markdown(source: &str, text: &str) -> ParsedSpec {
     if let Some(finished) = table.take() {
         finished.finish(&mut spec);
     }
+    let used: HashSet<String> = spec
+        .tasks
+        .iter()
+        .filter_map(|t| t.milestone.clone())
+        .collect();
+    spec.milestones
+        .retain(|milestone| used.contains(&milestone.local_id));
     if spec.tasks.is_empty() && spec.requirements.is_empty() && spec.features.is_empty() {
         spec.warnings.push(format!("{source}: {UNSTRUCTURED}"));
     }
@@ -1493,5 +1545,75 @@ mod tests {
         assert!(merged.warnings[0].starts_with("5 files had nothing structured"));
         let single = merge(vec![parse_markdown("one.md", "Prose.")]);
         assert_eq!(single.warnings, vec![format!("one.md: {UNSTRUCTURED}")]);
+    }
+
+    fn pdf_with_text(text: &str) -> Vec<u8> {
+        let stream = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            out.extend(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn reads_text_from_pdfs_and_reports_unreadable_ones() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spec = dir.path().join("spec.pdf");
+        std::fs::write(
+            &spec,
+            pdf_with_text("Build the checkout flow with saved cards"),
+        )
+        .expect("write");
+        let text = read_pdf_text(&spec).expect("text");
+        assert!(text.contains("checkout flow"), "{text:?}");
+
+        let blank = dir.path().join("scan.pdf");
+        std::fs::write(&blank, pdf_with_text("")).expect("write");
+        let error = read_pdf_text(&blank).expect_err("no text").to_string();
+        assert!(error.contains("no extractable text"), "{error}");
+
+        let broken = dir.path().join("broken.pdf");
+        std::fs::write(&broken, b"%PDF-1.4 not really").expect("write");
+        assert!(read_pdf_text(&broken).is_err());
+
+        let loaded = load_sources(dir.path(), dir.path()).expect("directory");
+        assert_eq!(loaded.sources.len(), 1);
+        assert_eq!(loaded.sources[0].0, "spec.pdf");
+        assert_eq!(loaded.warnings.len(), 2, "{:?}", loaded.warnings);
+        assert!(load_sources(&broken, dir.path()).is_err());
+    }
+
+    #[test]
+    fn headings_without_tasks_do_not_become_milestones() {
+        let text = "## Milestones and promotion gates\n\nProse only.\n\n## Phase 1: Setup\n\n- [ ] Install tools\n\n## Release criteria\n\nMore prose.\n";
+        let spec = parse_markdown("plan.md", text);
+        let titles: Vec<&str> = spec.milestones.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(titles, vec!["Phase 1: Setup"]);
+        assert_eq!(
+            spec.tasks[0].milestone.as_deref(),
+            Some(spec.milestones[0].local_id.as_str())
+        );
     }
 }

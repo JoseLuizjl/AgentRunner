@@ -187,11 +187,12 @@ impl EventParser for CodexParser {
                 self.turn_completed = true;
                 if let Some(usage) = event.get("usage") {
                     let get = |key: &str| usage.get(key).and_then(Value::as_u64);
+                    let cached = get("cached_input_tokens");
                     let parsed = Usage {
-                        input_tokens: get("input_tokens"),
-                        output_tokens: get("output_tokens")
-                            .map(|out| out + get("reasoning_output_tokens").unwrap_or(0)),
-                        cache_read_tokens: get("cached_input_tokens"),
+                        input_tokens: get("input_tokens")
+                            .map(|input| input.saturating_sub(cached.unwrap_or(0))),
+                        output_tokens: get("output_tokens"),
+                        cache_read_tokens: cached,
                         cache_write_tokens: get("cache_write_input_tokens"),
                         cost_usd: None,
                         source: UsageSource::ProviderReported,
@@ -314,7 +315,11 @@ mod tests {
             outcome.native_session_id.as_deref(),
             Some("01a22ce0-8159-73d3-b292-65d2d1d0aeac")
         );
-        assert_eq!(outcome.usage.input_tokens, Some(32059));
+        assert_eq!(
+            outcome.usage.input_tokens,
+            Some(32059 - 15488),
+            "cached input is reported separately, as for Claude Code"
+        );
         assert_eq!(outcome.usage.cache_read_tokens, Some(15488));
         assert_eq!(outcome.files_touched, vec!["src/lib.rs".to_string()]);
         assert_eq!(outcome.commands, vec!["cargo test".to_string()]);

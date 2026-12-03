@@ -175,6 +175,8 @@ async fn serves_project_views_from_the_store() {
     )
     .await;
     assert_eq!(details["blocked"][0]["holds"], 1);
+    assert_eq!(details["about"]["gates"], 0);
+    assert_eq!(details["about"]["gates_trusted"], false);
     let tasks = json(
         app.clone()
             .oneshot(request(

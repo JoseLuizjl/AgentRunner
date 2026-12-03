@@ -1141,7 +1141,12 @@ fn run_task(
     if let Some(parent) = prompt_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&prompt_path, &prompt)?;
+    let redacted = agent_runner_core::text::redact_secrets(&prompt);
+    std::fs::write(&prompt_path, &redacted)?;
+    let agent_input = (redacted != prompt).then(|| prompt_path.with_extension("input.md"));
+    if let Some(input) = &agent_input {
+        std::fs::write(input, &prompt)?;
+    }
     let session = engine.store.create_session(&NewSession {
         project_id: project.id,
         run_id: Some(run_id.to_string()),
@@ -1181,7 +1186,7 @@ fn run_task(
         model: None,
         resume_session: None,
         timeout: Duration::from_secs(u64::from(run.budget.session_timeout_minutes.max(1)) * 60),
-        prompt_file: Some(prompt_path.clone()),
+        prompt_file: Some(agent_input.clone().unwrap_or_else(|| prompt_path.clone())),
         allowed_commands: gates.iter().map(|gate| gate.run.clone()).collect(),
         read_only: false,
     };
@@ -1234,6 +1239,9 @@ fn run_task(
         };
         executor.execute(&request, Some(&log_path), cancel, &mut on_event, &mut || {})
     };
+    if let Some(input) = &agent_input {
+        let _ = std::fs::remove_file(input);
+    }
 
     let changed = workspace.changed_files(&outcome.files_touched);
     let report = parse_report(outcome.final_message.as_deref());
@@ -1380,6 +1388,16 @@ fn run_task(
                 false,
                 serde_json::Value::Null,
             )?;
+            event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "task.blocked",
+                format!("{} blocked: {reason}", task.key),
+                serde_json::json!({ "reason": reason }),
+            );
             (engine.notify)(&Notice::TaskBlocked {
                 key: task.key.clone(),
                 reason,
