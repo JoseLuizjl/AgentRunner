@@ -1,44 +1,42 @@
 # Dashboard
 
 ```sh
-agent-runner dashboard            # opens the browser
-agent-runner dashboard --no-open  # prints the address only
+agent-runner dashboard            # starts the server and opens your browser
+agent-runner dashboard --no-open  # only prints the address
 ```
 
-The dashboard is an optional, read-only view of the same database the CLI uses. It shows projects, each project's overview, tasks (list, board and detail with evidence and history), roadmap phases and features, repository state, knowledge (documents, memory, prompts and search), sessions, activity and settings. It updates live while runs progress.
+The dashboard is a read-only view of the same database the CLI uses: projects, each project's overview, tasks with their history and verification evidence, roadmap and features, repository state, documents, memory and prompts, agent sessions and recent activity. It refreshes on its own while runs progress.
 
-It does not start agents or change data. Buttons such as "New task" or "Decide" show the CLI command to run instead. Closing the browser or the server never affects running work.
+It can't start agents or change anything. Actions such as "New task" show the CLI command to run instead. Closing the page or stopping the server has no effect on running work.
 
-## Address and access
+## Access
 
-The server listens on `127.0.0.1` only, on `dashboard.port` (43871 by default) or the next free port, and prints the address it actually uses. The printed link contains a one-time token for that server process; opening it sets an HttpOnly, SameSite=Strict cookie and removes the token from the address. A link from an earlier server process does not work.
+The server listens on `127.0.0.1` only, on `dashboard.port` (43871) or the next free port, and prints the address it ended up using. That address carries a token for this server process; opening it stores the token in an HttpOnly cookie and removes it from the URL. Links from an earlier `agent-runner dashboard` don't work after a restart.
 
-## Building the assets
+## Building from source
 
-Release builds embed the dashboard. When building from source:
+The dashboard is embedded into the binary when `apps/dashboard/dist` exists at build time:
 
 ```sh
 cd apps/dashboard
 npm ci
-npm run build      # type-checks and writes dist/
+npm run build
 cd ../..
 cargo build --release
 ```
 
-A binary built without `dist/` still serves the JSON API and explains how to build the assets.
+A binary built without it still serves the API and shows how to build the assets.
 
-## Development
+## Working on the dashboard
 
-Run the server, then the Vite dev server with its token:
+Start a server, then run Vite against it with the token from the printed address:
 
 ```sh
-agent-runner dashboard --no-open                # note the token in the printed URL
+agent-runner dashboard --no-open
 cd apps/dashboard
 AGENT_RUNNER_URL=http://127.0.0.1:43871 AGENT_RUNNER_TOKEN=<token> npm run dev
 ```
 
-`npm test` runs the unit tests. `node scripts/smoke.mjs "<dashboard url>" <out-dir> [routes...]` loads each route in light and dark mode through an installed Edge or Chrome (via `playwright-core`), fails on page or console errors, and saves screenshots.
+`npm test` runs the unit tests. `node scripts/smoke.mjs "<dashboard url>" <out-dir> [routes...]` opens each route in light and dark mode in an installed Edge or Chrome, fails on page or console errors and saves screenshots.
 
-## Design
-
-The interface follows the Agent Runner Figma design: Schibsted Grotesk and IBM Plex Mono (bundled, OFL-licensed), a single accent color, light and dark themes following the system preference or the choice in Settings, and layouts for 1440, 1280 and 1024 pixel widths.
+The interface follows the project's Figma design. Fonts (Schibsted Grotesk and IBM Plex Mono, both OFL) are bundled, and the theme follows the system unless you pick one in Settings.

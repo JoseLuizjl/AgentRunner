@@ -1,139 +1,91 @@
 # Agent Runner
 
-Agent Runner keeps your software projects organized and lets existing coding agents (Claude Code, Codex, or any command-line agent) work through them task by task, with progress, memory and verification evidence that live outside any single chat session.
+Agent Runner keeps a project's backlog, progress and memory outside your coding agent, and drives Claude Code, Codex or any other CLI agent through that backlog one task at a time. When a session ends, hits a usage limit or crashes, the next one picks up from what is recorded, so long projects keep moving without you typing "continue".
 
-It is local-first and CLI-first. Your projects, tasks, memory and session history stay in a SQLite database on your machine. An optional local dashboard shows the same data in a browser.
+It runs locally. Everything lives in a SQLite database on your machine, agents use their own sign-in, and nothing is sent anywhere by Agent Runner itself.
 
-## What problem it solves
+You can use it just to organize work, connect it to the agent you already use through MCP, or let it run the backlog on its own. In that last mode each task gets a fresh session with a compact context brief. When the project has build and test commands configured, Agent Runner runs them itself, and they decide whether a task is done rather than the agent's report. Unfinished work is continued in a new session, failures are retried with their output, and usage limits pause the run until the provider resets.
 
-Coding agents are good at one task at a time, but they forget everything between sessions and they report their own success. Long projects turn into a loop of "continue", "finish the next phase", "you said it was done but the tests fail".
+## Install
 
-Agent Runner replaces that loop with a persistent, verifiable unit of work: the task.
-
-- Tasks have dependencies, priorities and acceptance criteria. A deterministic scheduler picks the next one.
-- Each task runs in a fresh agent session with a compact, token-budgeted context packet: the task, prerequisites, earlier failures and relevant project memory.
-- When the agent finishes, Agent Runner inspects the repository changes and runs your trusted verification commands itself; with verification configured, a task completes only when they pass. Projects without verification commands fall back to the agent's own report, recorded separately as `agent_reported` (see [how a task completes](docs/autonomous-runs.md#how-a-task-completes)).
-- Failures are retried with the failure output in the next prompt. Usage limits pause the run until the provider resets, without consuming attempts. Crashes are recovered from durable state.
-
-## What it is not
-
-Agent Runner is not a model, a chatbot, an IDE or a replacement for your coding agent. It does not call model APIs directly and never switches you to a paid API. It runs the agent CLIs you already have, with their own authentication.
-
-## Status
-
-Agent Runner is early software (0.1, unreleased). The core workflow is implemented and tested on Windows and Linux; see [Known limitations](#known-limitations).
-
-| Provider | Status |
-|---|---|
-| Claude Code | Supported. Validated end to end: autonomous runs, MCP server, session hooks. |
-| OpenAI Codex | Supported. Validated end to end: an autonomous run completed and verified a task with Codex 0.172.0; MCP registration through `codex mcp add`. |
-| Any CLI agent | Supported through the command adapter (`[providers.<name>] kind = "command"`). |
-| Gemini CLI, OpenCode, Aider, Cursor CLI, Grok, Antigravity | Not validated. Use them through the command adapter for now. |
-
-macOS is untested.
-
-## Installation
-
-Prebuilt binaries are not published yet. Build from source with a recent stable Rust toolchain (1.88 or newer):
+There are no prebuilt binaries yet. Build from source with Rust 1.88 or newer; Node.js 22+ is only needed for the optional dashboard.
 
 ```sh
 git clone https://github.com/JoseLuizjl/AgentRunner.git
 cd AgentRunner
-# Optional: build the dashboard so it is embedded in the binary
-(cd apps/dashboard && npm ci && npm run build)
+(cd apps/dashboard && npm ci && npm run build)   # optional: embeds the dashboard
 cargo install --path apps/cli --locked
 agent-runner doctor
 ```
 
-`agent-runner doctor` reports the data directory, database health, git, the GitHub CLI and which coding agents are installed and signed in.
+`doctor` checks the data directory, git, the GitHub CLI and which agents are installed and signed in. Agent Runner is tested on Windows and Linux; macOS should work but has not been tested.
 
 ## Quick start
 
-Organize an existing project without any AI:
+Register a project and track work without any agent involved:
 
 ```sh
 cd path/to/project
-agent-runner init                       # register, detect stack and verification commands
-agent-runner task add "Add password reset" -a "Reset link expires after 1 hour"
+agent-runner init
+agent-runner task add "Add password reset" -a "Reset link expires after one hour"
 agent-runner task add "Email templates" --depends-on PRJ-1
 agent-runner task next
-agent-runner task done PRJ-1 --verify   # runs the trusted verification commands first
+agent-runner task done PRJ-1 --verify
 ```
 
-Import an existing plan instead of typing tasks:
+`init` writes `.agent-runner/project.toml` with the build and test commands it detected. Those commands are what `--verify` and autonomous runs use to decide whether work is done; check them and adjust if needed.
+
+Import an existing plan instead of typing tasks. Checklists, task tables and headings become milestones, tasks and dependencies:
 
 ```sh
-agent-runner plan --import ROADMAP.md            # preview
-agent-runner plan --import ROADMAP.md --apply    # create milestones, tasks, dependencies
-agent-runner plan --prompt SPEC.md --agent claude --apply   # let an agent decompose unstructured text (read-only)
+agent-runner plan --import ROADMAP.md           # preview
+agent-runner plan --import ROADMAP.md --apply
+agent-runner plan --prompt SPEC.md --agent claude --apply
 ```
+
+The last form asks an agent, in a read-only session, to break unstructured text into tasks.
 
 Let an agent work through the backlog:
 
 ```sh
-agent-runner start --provider claude      # foreground; Ctrl+C leaves the run recoverable
+agent-runner start --provider claude
 agent-runner start --provider codex --detach
 agent-runner status
 agent-runner stop
 ```
 
-Handle one request without planning overhead:
+A run keeps going until the backlog is done, you stop it, or only blocked and failed tasks are left, which it reports. With `--detach` it runs in the background; install the daemon (`agent-runner daemon install --yes`) so waiting and interrupted runs resume on their own, including after a reboot.
+
+For a single request there is no need to plan first:
 
 ```sh
 agent-runner fix "Startup crashes when the config file is missing"
 agent-runner review "Error handling in the sync module"
 ```
 
-Open the dashboard:
+## Dashboard
 
 ```sh
 agent-runner dashboard
 ```
 
-## How it works
-
-| Concept | What it means |
-|---|---|
-| Workspace | A folder of projects. `agent-runner workspace add ~/code` discovers projects by their markers and groups nested repositories and worktrees. |
-| Project | One product, possibly several repositories. Each has its own tasks, memory and sessions. |
-| Task | A unit of work with status, priority, dependencies, acceptance criteria, attempts and evidence. |
-| Run | An authorized autonomous execution over a scope of tasks, with budgets. Runs survive the terminal that started them. |
-| Session | One agent invocation, with its log, token usage when reported, changed files and outcome. |
-| Verification | Commands from `.agent-runner/project.toml` that decide whether work is done. They only run after you approve the file's exact content (`agent-runner project trust`, then `--yes`). |
-| Memory | Decisions, procedures, failures and research stored per project with provenance, searchable with full-text search. |
-
-Agent Runner supports three ways of working:
-
-- **Observer**: register projects and track work you or your agents do manually.
-- **Assisted**: install the integration so Claude Code or Codex can read tasks, memory and context through MCP, and Claude Code sessions are recorded through hooks.
-- **Autonomous**: `agent-runner start` works through the backlog until the scope is done, a budget is reached, or a human decision is needed.
+Opens a read-only view of projects, tasks, roadmap, repository state, memory and agent sessions in your browser. It listens on 127.0.0.1 only and updates as runs progress.
 
 ## Documentation
 
-- [Concepts and autonomous runs](docs/autonomous-runs.md)
-- [Configuration](docs/configuration.md)
+- [Autonomous runs](docs/autonomous-runs.md): how tasks are chosen, verified, continued and resumed
+- [Configuration](docs/configuration.md): `config.toml`, `project.toml` and trusting verification commands
 - [CLI reference](docs/cli.md)
-- [Providers](docs/providers.md)
-- [Agent integrations (MCP, hooks)](docs/integrations.md)
+- [Providers](docs/providers.md): Claude Code, Codex and other CLI agents
+- [Agent integrations](docs/integrations.md): MCP server and Claude Code hooks
 - [Dashboard](docs/dashboard.md)
 - [Architecture](docs/architecture.md)
 - [Security model](docs/security.md)
 - [Troubleshooting](docs/troubleshooting.md)
 
-## Known limitations
-
-- No prebuilt releases or package-manager installers yet.
-- Parallel runs across git worktrees and specialized multi-agent roles are not implemented; runs execute one task at a time.
-- Synthetic user testing (user simulation) is not implemented.
-- PDF specifications are not parsed; convert them to Markdown first.
-- Memory search is full-text (SQLite FTS5); there is no semantic or embedding search.
-- The daemon re-indexes documentation periodically rather than watching files.
-- Codex has no documented way to report remaining quota; usage-limit reset times are used only when the provider states them.
-- Commands from the original design that do not exist yet: `setup`, `new`, `scan`, `analyze`, `simulate`, `maintain`, `release`, `workflow`, `instructions`.
-
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: see [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

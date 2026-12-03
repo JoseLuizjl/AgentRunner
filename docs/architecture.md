@@ -1,49 +1,46 @@
 # Architecture
 
-Agent Runner is a modular monolith: one binary, a set of Rust crates with one-directional dependencies, and a SQLite database as the single source of truth.
+Agent Runner is one binary built from a handful of Rust crates, with a SQLite database as the single source of truth. The CLI, the daemon, background run workers, the MCP server and the dashboard server are all the same executable started with different subcommands.
 
 ```
-apps/cli (agent-runner binary: CLI, daemon, MCP server, hook handler, dashboard command)
-  ├── crates/server     loopback HTTP API + embedded dashboard (axum)
-  ├── crates/engine     application services
-  │     registry · organizer · spec compiler · run loop · verification
-  │     context packets · knowledge · workflows · export · github
-  ├── crates/providers  agent adapters (Claude Code, Codex, command), event parsing, failure classification
-  ├── crates/discovery  project, component, document and instruction discovery
-  ├── crates/git        git CLI wrapper
-  ├── crates/store      SQLite persistence, migrations, leases, FTS5 search
-  ├── crates/config     paths, config.toml, .agent-runner/project.toml
-  ├── crates/process    child processes: timeouts, bounded capture, cancellation, tree termination, detaching
-  └── crates/core       domain model and algorithms, no I/O
-apps/dashboard          React + TypeScript + Vite
+apps/cli         the agent-runner binary: CLI, daemon, workers, MCP server, hooks, dashboard command
+apps/dashboard   React + TypeScript + Vite, embedded into the binary at build time
+crates/server    loopback HTTP API and static assets (axum)
+crates/engine    registry, organizer, spec import, run loop, verification, context, knowledge, export, GitHub
+crates/providers agent adapters, event parsing and failure classification
+crates/discovery project, component, document and instruction discovery
+crates/git       git CLI wrapper
+crates/store     SQLite persistence, migrations, leases, full-text search
+crates/config    paths, config.toml and project.toml
+crates/process   child processes with timeouts, bounded output, cancellation and detaching
+crates/core      domain types and algorithms, no I/O
 ```
 
-## Principles
+Dependencies point downward: `core` depends on nothing, `store`, `config`, `process`, `git`, `discovery` and `providers` build on it, `engine` combines them, and `server` and the CLI sit on top.
 
-- **State outside the conversation.** Every step of a run is a persisted transition: task status changes go through a validated state machine with history, runs carry heartbeats, tasks carry leases, and checkpoints, verifications, sessions and events are rows. A crashed process loses at most the current attempt.
-- **Deterministic where possible.** Discovery, scheduling (dependency graph, ranking, critical path), verification, context assembly, Markdown import, GitHub sync and analytics never call a model. Models are used only for the work itself and, optionally, for decomposing unstructured specifications.
-- **Evidence over claims.** Agent reports are parsed but never sufficient on their own; completion depends on observed changes and trusted verification commands.
-- **Single binary.** The CLI, daemon, background workers, MCP server and dashboard server are the same executable, which keeps installation and versioning simple.
+## Design choices
 
-## Key decisions
+All state lives outside the agent. Task status changes go through a state machine and are recorded in history, runs have heartbeats, tasks have leases, and checkpoints, verifications, sessions and events are rows in the database. A process that crashes loses at most the session it was running.
 
-| Decision | Reasoning | Alternatives considered |
-|---|---|---|
-| rusqlite (bundled SQLite with FTS5) | Synchronous, local, no compile-time database; WAL plus busy timeouts handle the CLI, daemon and workers sharing one file. | SQLx (async, heavier, compile-time checks not needed here). |
-| Own graph algorithms | Cycle detection, topological order and critical path in about 150 iterative lines, tested on 20,000-node chains. | petgraph. |
-| SQLite as the coordination channel | Stop and pause requests, queued runs and heartbeats are rows, so commands work whether or not the daemon runs, and nothing is lost when a process dies. | Named pipes or Unix sockets. |
-| Agent CLIs instead of model APIs | Uses each user's existing sign-in and plan, inherits each agent's tooling and sandboxing, and avoids hidden costs. | Direct API calls. |
-| Hand-written MCP stdio server | The required protocol surface (initialize, tools/list, tools/call, ping) is small; validated against Claude Code. | An SDK crate. |
-| Periodic document re-indexing | Hash-based re-indexing every ten minutes is cheap and reliable; recursive file watching hits inotify limits on large trees. | notify-based watching. |
-| Read-only dashboard API | No write endpoints means no CSRF surface and no way for another local web page to change data. | Authenticated write endpoints. |
+Anything that doesn't need judgment is deterministic: discovery, scheduling, verification, context assembly, Markdown import and GitHub sync never call a model. Models do the work itself and, when you ask for it, break unstructured specifications into tasks.
+
+An agent's report is input, not proof. Completion depends on the repository actually changing and on the trusted verification commands passing.
+
+Agents are driven through their own CLIs rather than model APIs. That way each user's existing sign-in and plan apply, the agents keep their own tooling and sandboxes, and there are no hidden costs.
+
+Some narrower decisions:
+
+- rusqlite with bundled SQLite and FTS5, rather than an async ORM. Access is local and synchronous; WAL mode and busy timeouts let the CLI, daemon and workers share one file.
+- The database doubles as the coordination channel. Stop and pause requests, queued runs and heartbeats are rows, so commands work whether or not the daemon is running and nothing is lost when a process dies.
+- Graph algorithms (cycle detection, topological order, critical path) are about 150 lines of iterative code, tested on 20,000-node chains, instead of a graph library.
+- The MCP server is hand-written; the protocol surface it needs (initialize, list and call tools, ping) is small.
+- Documents are re-indexed by content hash every ten minutes instead of watching the file system, which avoids watcher limits on large trees.
+- The dashboard API has no write endpoints, so there is nothing for a malicious local web page to trigger.
 
 ## Data model
 
-Workspaces contain projects. Projects own components (repositories, worktrees, packages), documents (with a full-text index), milestones, features with maturity evidence, requirements, tasks with dependencies and history, prompts with versions, memories (full-text indexed, deduplicated by normalized hash), runs, sessions, events, verifications, checkpoints and cached GitHub data. Deleting a project cascades to all of it. The schema is versioned with `PRAGMA user_version` and forward-only migrations.
+Workspaces contain projects. A project owns its components (repositories, worktrees, packages), indexed documents, milestones, features with maturity evidence, requirements, tasks with dependencies and history, versioned prompts, memories, runs, sessions, events, verifications, checkpoints and cached GitHub data. Removing a project removes all of it. The schema version is kept in `PRAGMA user_version` and migrations only move forward.
 
 ## Concurrency
 
-- A task lease is taken with a conditional update inside an immediate transaction; only one run can hold a task.
-- A run is claimed the same way; a run whose heartbeat is older than two minutes can be reclaimed after a crash.
-- The daemon holds an exclusive lock file for its lifetime and reaps the worker processes it starts.
-- First-time database creation is safe when several processes open the same new file at once.
+Task leases and run claims are taken with conditional updates inside immediate transactions, so only one run can hold a task and only one process can drive a run. A run whose heartbeat is more than two minutes old can be taken over after a crash. The daemon holds a lock file while it runs and reaps the workers it starts. Creating the database is safe when several processes open a new file at the same time.

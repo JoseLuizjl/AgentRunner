@@ -2,59 +2,59 @@
 
 ## Where data lives
 
-`agent-runner data paths` prints the locations. By default they follow the operating system's conventions (for example `%LOCALAPPDATA%\AgentRunner\data` on Windows and `~/.local/share/agentrunner` on Linux). Set `AGENT_RUNNER_HOME` to keep everything under one directory, which is also how the test suite isolates itself.
+Run `agent-runner data paths` to see the locations on your machine. They follow the platform's conventions, for example `%LOCALAPPDATA%\AgentRunner\data` on Windows and `~/.local/share/agentrunner` on Linux. Setting `AGENT_RUNNER_HOME` puts everything under one directory instead, which is handy for experiments and is how the tests isolate themselves.
 
 ```
-<data>/database/agent-runner.db   SQLite database (projects, tasks, runs, sessions, memory, events)
-<data>/sessions/                  per-attempt prompts and redacted agent logs
+<data>/database/agent-runner.db   projects, tasks, runs, sessions, memory and events
+<data>/sessions/                  prompts and redacted agent logs, one pair per session
 <data>/logs/                      daemon and background worker logs
-<data>/backups/                   agent-runner data backup output
-<data>/reports/                   agent-runner export output
+<data>/backups/                   output of agent-runner data backup
+<data>/reports/                   output of agent-runner export
 <config>/config.toml              global configuration
 ```
 
-`agent-runner data backup` writes a consistent copy of the database (`VACUUM INTO`). `agent-runner data check` runs an integrity check.
+`agent-runner data backup` writes a consistent copy of the database, and `agent-runner data check` runs an integrity check.
 
-## Global configuration: config.toml
+## config.toml
 
-Every key is optional. Unknown keys are rejected so typos do not go unnoticed.
+Every key is optional, and unknown keys are rejected so typos don't go unnoticed. The values below are the defaults unless noted.
 
 ```toml
-default_provider = "claude"
+default_provider = "claude"             # no default; used when --provider is omitted
 
 [runs]
-max_iterations = 0                # agent sessions per run; 0 means no limit
-max_consecutive_no_progress = 3   # sessions in a row with no completion and no repository change
-session_timeout_minutes = 90      # a session that times out with progress is continued
+max_iterations = 0                      # sessions per run, 0 for no limit
+max_consecutive_no_progress = 3         # sessions in a row without a completion or any change
+session_timeout_minutes = 90
 allow_provider_fallback = false
-fallback_providers = ["codex"]
-max_usage_limit_waits = 12        # waits without a provider-stated reset time
-auto_resume_after_restart = true  # the daemon resumes interrupted runs
-max_auto_resumes = 3              # automatic resumes without progress before giving up
+fallback_providers = []                 # for example ["codex"]
+max_usage_limit_waits = 12              # waits without a reset time from the provider
+auto_resume_after_restart = true
+max_auto_resumes = 3                    # automatic resumes without progress
 
 [dashboard]
-host = "127.0.0.1"                # only loopback addresses are accepted
+host = "127.0.0.1"                      # loopback addresses only
 port = 43871
 
 [providers.claude]
-permission_mode = "acceptEdits"   # passed to --permission-mode
-model = "..."                     # optional
+permission_mode = "acceptEdits"
+model = "..."                           # optional
 extra_args = []
 
 [providers.codex]
-sandbox = "workspace-write"       # passed to --sandbox
+sandbox = "workspace-write"
 
-[providers.local-agent]           # any other CLI agent
+[providers.local-agent]                 # any other CLI agent, see providers.md
 kind = "command"
 command = "my-agent"
 args = ["--message-file", "{prompt_file}", "--cwd", "{cwd}"]
 ```
 
-For command providers, `{prompt_file}`, `{prompt}` and `{cwd}` are substituted in `args`. When neither prompt placeholder is used, the prompt is written to the agent's standard input. The process exit code decides success, and the last lines of output are treated as the final message, so a command agent can print the same `agent-runner-result` block as built-in providers.
+[Autonomous runs](autonomous-runs.md) explains how the run settings interact.
 
-## Project configuration: .agent-runner/project.toml
+## .agent-runner/project.toml
 
-`agent-runner init` writes this file with verification commands detected from the stack (Cargo, npm/pnpm/yarn/bun scripts, pytest, Go, .NET, Gradle, CMake presets for the current platform) and trusts it. Review them: builds that need a special environment, such as a Visual Studio developer shell, usually need the project's own build script instead.
+This file belongs to the repository and tells Agent Runner how to verify work. `agent-runner init` creates it with the build and test commands it can detect (Cargo, npm, pnpm, yarn or bun scripts, pytest, Go, .NET, Gradle, and CMake presets for your platform) and trusts it. Check what it found: a build that needs a special environment, such as a Visual Studio developer shell, usually needs the project's own build script instead.
 
 ```toml
 [project]
@@ -62,11 +62,11 @@ name = "Storefront"
 profiles = ["web_app"]
 
 [execution]
-provider = "codex"            # default provider for this project
+provider = "codex"            # overrides default_provider for this project
 max_attempts = 3
-max_continuations = 8         # extra sessions for a task that is making progress
+max_continuations = 8
 require_changes = false
-commit_after_task = false     # commit task-owned files after verified completion
+commit_after_task = false     # commit the task's files after verified completion
 allow_dirty_start = true
 
 [[verify]]
@@ -78,20 +78,22 @@ required = true
 [[verify]]
 name = "lint"
 run = "cargo clippy --workspace --all-targets"
-required = false              # reported, but does not block completion
+required = false              # reported, but doesn't block completion
 ```
 
-### Trust
+`verify` commands run in order from the project root, through `cmd /C` on Windows and `sh -c` elsewhere. Required ones must exit with 0 for a task to be completed.
 
-Verification commands are shell commands from a file that lives in the repository, so a cloned project could contain anything. Agent Runner stores a hash of the file's content when you trust it and refuses to run its commands after any change:
+## Trusting verification commands
+
+Because `project.toml` comes with the repository, a project you cloned could put any command in it. Agent Runner only runs these commands after you have approved the file's exact content, and any later edit withdraws the approval:
 
 ```sh
-agent-runner project trust          # show the commands and the content hash; changes nothing
-agent-runner project trust --yes    # trust the file exactly as it is now
+agent-runner project trust          # show the commands and the content hash
+agent-runner project trust --yes    # approve the file as it is now
 agent-runner project trust --revoke
 ```
 
-`init` trusts the files it writes itself. Runs stop with `permission_required` when the configuration is untrusted.
+Files written by `init` are trusted automatically. If the file is untrusted, verification refuses to run and autonomous runs stop with `permission_required`.
 
 ## Project settings
 
@@ -99,6 +101,6 @@ agent-runner project trust --revoke
 agent-runner project set --mode assisted --level structured --profile web_app --profile api
 ```
 
-- `mode`: `observer`, `assisted` or `autonomous`. Assisted and autonomous projects get a compact project handoff injected into Claude Code sessions through the hook integration.
-- `level`: `lightweight`, `structured` or `full`, describing how much planning structure the project uses.
-- `profile`: detected from the stack and adjustable (website, web_app, saas, mobile, desktop, game, game_engine, graphics, backend, api, cli, library, ai_ml, embedded, custom).
+The mode is `observer`, `assisted` or `autonomous`. In assisted and autonomous projects the Claude Code hook adds a short project summary to each new session; observer projects are only recorded. The level (`lightweight`, `structured` or `full`) describes how much planning structure the project uses.
+
+Profiles are detected from the stack and can be replaced with `--profile`: `website`, `web_app`, `saas`, `mobile`, `desktop`, `game`, `game_engine`, `graphics`, `backend`, `api`, `cli`, `library`, `ai_ml`, `embedded` or `custom`.
