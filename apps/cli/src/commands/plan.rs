@@ -253,11 +253,18 @@ pub fn run(
                 .with_hint("pass --import <file-or-directory> or --prompt <file>"));
         }
     };
-    let sources = spec::load_sources(&path, std::path::Path::new(&project.root_path))?;
+    let loaded = spec::load_sources(&path, std::path::Path::new(&project.root_path))?;
+    let sources = loaded.sources;
     if sources.is_empty() {
+        let detail = loaded.warnings.first().cloned().unwrap_or_default();
         return Err(CliError::not_found(format!(
-            "no Markdown or text files found in {}",
-            path.display()
+            "no Markdown, text or readable PDF files found in {}{}",
+            path.display(),
+            if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({detail})")
+            }
         )));
     }
     let prompts: Vec<(String, String)> = if prompt.is_some() {
@@ -265,7 +272,7 @@ pub fn run(
     } else {
         Vec::new()
     };
-    let parsed = match agent {
+    let mut parsed = match agent {
         Some(provider) => agent_plan(app, &provider, &sources)?,
         None => spec::merge(
             sources
@@ -274,6 +281,7 @@ pub fn run(
                 .collect(),
         ),
     };
+    parsed.warnings.extend(loaded.warnings);
     let labels = sources.into_iter().map(|(name, _)| name).collect();
     finish(app, labels, parsed, apply, &prompts)
 }
