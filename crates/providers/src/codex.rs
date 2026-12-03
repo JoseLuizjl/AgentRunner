@@ -322,12 +322,19 @@ mod tests {
 
     #[test]
     fn failed_turn_is_classified_with_retry_time() {
-        let outcome = run(include_str!("../tests/fixtures/codex-failure.jsonl"), 1);
+        let reset = (Utc::now() + chrono::Duration::hours(3))
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let captured = include_str!("../tests/fixtures/codex-failure.jsonl")
+            .replace("2026-12-01T09:00:00Z", &reset);
+        let outcome = run(&captured, 1);
         let failure = outcome.failure.expect("failure");
         assert_eq!(failure.kind, FailureKind::UsageLimit);
         assert_eq!(
-            failure.retry_at.map(|t| t.to_rfc3339()),
-            Some("2026-12-01T09:00:00+00:00".to_string())
+            failure
+                .retry_at
+                .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            Some(reset)
         );
     }
 
