@@ -76,9 +76,66 @@ pub fn prepare_slot(
     Ok(path)
 }
 
-pub fn save_progress(slot: &Path, message: &str) -> EngineResult<Option<String>> {
+pub fn park(slot: &Path, message: &str) -> EngineResult<Option<String>> {
     let git = Git::open(slot).map_err(git_error)?;
-    git.commit_all(message).map_err(git_error)
+    let saved = git.commit_all(message).map_err(git_error)?;
+    git.detach_at(INTEGRATION_BRANCH).map_err(git_error)?;
+    Ok(saved)
+}
+
+pub struct SlotGuard {
+    lock: PathBuf,
+    owner: String,
+    pub slot: u32,
+}
+
+impl SlotGuard {
+    pub fn acquire(
+        paths: &AppPaths,
+        project: &Project,
+        owner: &str,
+        preferred: u32,
+        is_active: impl Fn(&str) -> bool,
+    ) -> EngineResult<SlotGuard> {
+        let directory = project_dir(paths, project);
+        std::fs::create_dir_all(&directory)?;
+        let mut candidates = vec![preferred.max(1)];
+        candidates.extend((1..=64).filter(|slot| *slot != preferred.max(1)));
+        for slot in candidates {
+            let lock = directory.join(format!("slot-{slot}.lock"));
+            let created = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock);
+            let take = match created {
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let holder = std::fs::read_to_string(&lock).unwrap_or_default();
+                    holder.trim() == owner || !is_active(holder.trim())
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if take {
+                std::fs::write(&lock, owner)?;
+                return Ok(SlotGuard {
+                    lock,
+                    owner: owner.to_string(),
+                    slot,
+                });
+            }
+        }
+        Err(EngineError::Invalid(
+            "every isolated worktree slot is in use by an active run".into(),
+        ))
+    }
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        if std::fs::read_to_string(&self.lock).is_ok_and(|holder| holder.trim() == self.owner) {
+            let _ = std::fs::remove_file(&self.lock);
+        }
+    }
 }
 
 fn lock_path(paths: &AppPaths, project: &Project) -> PathBuf {

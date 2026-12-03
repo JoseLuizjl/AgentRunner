@@ -41,6 +41,9 @@ enum Step {
         file: &'static str,
         millis: u64,
     },
+    ConflictWithIntegration {
+        file: &'static str,
+    },
     Claim,
 }
 
@@ -135,6 +138,29 @@ impl AgentExecutor for FakeAgent {
                 ExecutionOutcome {
                     succeeded: true,
                     final_message: Some("I'll continue with the next part.".into()),
+                    files_touched: vec![file.to_string()],
+                    ..ExecutionOutcome::default()
+                }
+            }
+            Step::ConflictWithIntegration { file } => {
+                std::fs::write(
+                    request.cwd.join(file),
+                    "from the task
+",
+                )
+                .expect("write");
+                let integration = request.cwd.parent().expect("parent").join("integration");
+                std::fs::write(
+                    integration.join(file),
+                    "from someone else
+",
+                )
+                .expect("write");
+                git(&integration, &["add", file]);
+                git(&integration, &["commit", "-q", "-m", "concurrent change"]);
+                ExecutionOutcome {
+                    succeeded: true,
+                    final_message: Some(report("completed", &format!("wrote {file}"))),
                     files_touched: vec![file.to_string()],
                     ..ExecutionOutcome::default()
                 }
@@ -1230,4 +1256,117 @@ fn sessions_of_a_crashed_run_are_marked_interrupted() {
         .expect("session");
     assert_eq!(session.status, SessionStatus::Interrupted);
     assert!(session.ended_at.is_some());
+}
+
+#[test]
+fn a_merge_conflict_blocks_the_task_instead_of_completing_it() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let task = add_task(&mut h, "Edit shared file", Priority::High, None, 1);
+    let scope = RunScope {
+        worktree_slot: Some(1),
+        ..RunScope::default()
+    };
+    let (run, notices, _) = run_scoped(
+        &mut h,
+        FakeAgent::new(vec![Step::ConflictWithIntegration { file: "shared.txt" }]),
+        DriveOptions::default(),
+        RunBudget::default(),
+        scope,
+    );
+    assert_ne!(run.status, RunStatus::Failed, "{notices:?}");
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Blocked);
+    assert_eq!(task.completion_source, None);
+    assert!(
+        task.blocked_reason
+            .is_some_and(|r| r.contains("shared.txt"))
+    );
+    assert!(git_output(&h.root, &["branch", "--list", "agent-runner/loo-1"]).contains("loo-1"));
+}
+
+#[test]
+fn unfinished_tasks_can_move_to_another_worktree() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let task = add_task(&mut h, "Two sessions", Priority::High, None, 1);
+    let first = RunScope {
+        worktree_slot: Some(1),
+        ..RunScope::default()
+    };
+    let budget = RunBudget {
+        max_iterations: Some(1),
+        ..RunBudget::default()
+    };
+    run_scoped(
+        &mut h,
+        FakeAgent::new(vec![Step::Partial {
+            file: "part1.txt",
+            contents: "one",
+        }]),
+        DriveOptions::default(),
+        budget,
+        first,
+    );
+    assert_eq!(status(&h, task), TaskStatus::Pending);
+    let other = create_run(
+        &mut h.store,
+        &h.project,
+        &RunRequest {
+            provider: "fake".into(),
+            scope: RunScope::default(),
+            budget: RunBudget::default(),
+            workflow: "default".into(),
+            allow_provider_fallback: false,
+        },
+    )
+    .expect("other run");
+    assert!(h.store.claim_run(&other.id, 1, Utc::now()).expect("claim"));
+    let holder = isolation::SlotGuard::acquire(&h.paths, &h.project, &other.id, 1, |_| true)
+        .expect("hold slot 1");
+    let second = RunScope {
+        worktree_slot: Some(1),
+        ..RunScope::default()
+    };
+    let (run, notices, prompts) = run_scoped(
+        &mut h,
+        FakeAgent::new(vec![Step::Complete {
+            file: "part2.txt",
+            remove: None,
+        }]),
+        DriveOptions::default(),
+        RunBudget::default(),
+        second,
+    );
+    drop(holder);
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    assert_eq!(run.scope.worktree_slot, Some(2), "slot 1 was taken");
+    assert!(prompts[0].contains("Continuing earlier work"));
+    let merged = git_output(
+        &h.root,
+        &["ls-tree", "-r", "--name-only", "agent-runner/integration"],
+    );
+    assert!(
+        merged.contains("part1.txt") && merged.contains("part2.txt"),
+        "{merged}"
+    );
+}
+
+#[test]
+fn worktree_slots_are_exclusive_and_reclaimed_from_dead_runs() {
+    let h = harness(vec![]);
+    let a = isolation::SlotGuard::acquire(&h.paths, &h.project, "run-a", 1, |_| true).expect("a");
+    let b = isolation::SlotGuard::acquire(&h.paths, &h.project, "run-b", 1, |_| true).expect("b");
+    assert_eq!((a.slot, b.slot), (1, 2));
+    drop(a);
+    let c = isolation::SlotGuard::acquire(&h.paths, &h.project, "run-c", 1, |_| true).expect("c");
+    assert_eq!(c.slot, 1);
+    let stale =
+        isolation::SlotGuard::acquire(&h.paths, &h.project, "run-d", 2, |holder| holder != "run-b")
+            .expect("d");
+    assert_eq!(
+        stale.slot, 2,
+        "a slot held by a run that is no longer active is reused"
+    );
+    drop((b, c, stale));
 }

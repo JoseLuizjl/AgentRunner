@@ -273,6 +273,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_run_scope(&mut self, id: &str, scope: &RunScope) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE runs SET scope = ?2 WHERE id = ?1",
+            params![id, to_json(scope)],
+        )?;
+        Ok(())
+    }
+
     pub fn set_run_auto_resumes(&mut self, id: &str, auto_resumes: u32) -> StoreResult<()> {
         self.conn().execute(
             "UPDATE runs SET auto_resumes = ?2 WHERE id = ?1",

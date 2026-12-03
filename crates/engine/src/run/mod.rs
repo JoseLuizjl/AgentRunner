@@ -308,6 +308,45 @@ pub fn drive(engine: &mut Engine<'_>, run_id: &str, options: &DriveOptions) -> E
         run_id: run_id.clone(),
         provider: run.provider.clone(),
     });
+    let slot_guard = match run.scope.worktree_slot {
+        Some(preferred) => {
+            let store_path = engine.store.path().map(Path::to_path_buf);
+            let guard = isolation::SlotGuard::acquire(
+                engine.paths,
+                &project,
+                &run_id,
+                preferred,
+                |holder| {
+                    store_path
+                        .as_deref()
+                        .and_then(|path| Store::open(path).ok())
+                        .and_then(|store| store.run(holder).ok())
+                        .is_some_and(|other| other.status == RunStatus::Running)
+                },
+            );
+            match guard {
+                Ok(guard) => {
+                    let mut scope = run.scope.clone();
+                    scope.worktree_slot = Some(guard.slot);
+                    engine.store.set_run_scope(&run_id, &scope)?;
+                    Some(guard)
+                }
+                Err(error) => {
+                    drop(supervisor);
+                    engine.store.release_leases_owned_by(&run_id)?;
+                    let finished =
+                        engine
+                            .store
+                            .finish_run(&run_id, RunStatus::Failed, ExitReason::Error)?;
+                    (engine.notify)(&Notice::Info {
+                        message: error.to_string(),
+                    });
+                    return Ok(finished);
+                }
+            }
+        }
+        None => None,
+    };
     let result = run_loop(
         engine,
         &project,
@@ -316,6 +355,7 @@ pub fn drive(engine: &mut Engine<'_>, run_id: &str, options: &DriveOptions) -> E
         &cancel,
         supervisor.as_ref(),
     );
+    drop(slot_guard);
     drop(supervisor);
     engine.store.release_leases_owned_by(&run_id)?;
     let (status, reason, message) = match result {
@@ -481,7 +521,7 @@ fn run_loop(
         if let Some(slot) = run.scope.worktree_slot {
             let path = isolation::slot_path(engine.paths, project, slot);
             if path.exists()
-                && let Err(error) = isolation::save_progress(
+                && let Err(error) = isolation::park(
                     &path,
                     &format!(
                         "wip({}): progress from session {}",
@@ -1657,6 +1697,62 @@ fn run_task(
     } else {
         CompletionSource::Verified
     };
+    if let Some(slot) = &slot_root {
+        let message = format!(
+            "{}: {}\n\nTask: {}",
+            commit_prefix(task.kind),
+            task.title.to_lowercase(),
+            task.key
+        );
+        match isolation::integrate(engine.paths, project, slot, &task, &message)? {
+            Integration::Merged(sha) => event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "git.commit",
+                format!(
+                    "merged {} into {} at {}",
+                    task.key,
+                    isolation::INTEGRATION_BRANCH,
+                    &sha[..sha.len().min(10)]
+                ),
+                serde_json::json!({ "sha": sha, "branch": isolation::INTEGRATION_BRANCH }),
+            ),
+            Integration::Conflict(files) => {
+                let reason = format!(
+                    "verified, but merging into {} conflicts in {}; the work is on branch {}",
+                    isolation::INTEGRATION_BRANCH,
+                    files.join(", "),
+                    isolation::task_branch(&task)
+                );
+                engine.store.transition_task(
+                    task.id,
+                    TaskStatus::Blocked,
+                    Some(&reason),
+                    "agent-runner",
+                    Some(run_id),
+                    None,
+                )?;
+                event(
+                    engine.store,
+                    project,
+                    run_id,
+                    Some(&task),
+                    Some(&session.id),
+                    "task.blocked",
+                    format!("{} blocked: {reason}", task.key),
+                    serde_json::json!({ "conflicts": files }),
+                );
+                (engine.notify)(&Notice::TaskBlocked {
+                    key: task.key.clone(),
+                    reason,
+                });
+                return Ok(Iteration::Attempted);
+            }
+        }
+    }
     let summary = report
         .summary
         .clone()
@@ -1718,62 +1814,8 @@ fn run_task(
             )?;
         }
     }
-    if let Some(slot) = &slot_root {
-        let message = format!(
-            "{}: {}\n\nTask: {}",
-            commit_prefix(task.kind),
-            task.title.to_lowercase(),
-            task.key
-        );
-        match isolation::integrate(engine.paths, project, slot, &task, &message)? {
-            Integration::Merged(sha) => event(
-                engine.store,
-                project,
-                run_id,
-                Some(&task),
-                Some(&session.id),
-                "git.commit",
-                format!(
-                    "merged {} into {} at {}",
-                    task.key,
-                    isolation::INTEGRATION_BRANCH,
-                    &sha[..sha.len().min(10)]
-                ),
-                serde_json::json!({ "sha": sha, "branch": isolation::INTEGRATION_BRANCH }),
-            ),
-            Integration::Conflict(files) => {
-                let reason = format!(
-                    "verified, but merging into {} conflicts in {}; the work is on branch {}",
-                    isolation::INTEGRATION_BRANCH,
-                    files.join(", "),
-                    isolation::task_branch(&task)
-                );
-                engine.store.transition_task(
-                    task.id,
-                    TaskStatus::Blocked,
-                    Some(&reason),
-                    "agent-runner",
-                    Some(run_id),
-                    None,
-                )?;
-                event(
-                    engine.store,
-                    project,
-                    run_id,
-                    Some(&task),
-                    Some(&session.id),
-                    "task.blocked",
-                    format!("{} blocked: {reason}", task.key),
-                    serde_json::json!({ "conflicts": files }),
-                );
-                (engine.notify)(&Notice::TaskBlocked {
-                    key: task.key.clone(),
-                    reason,
-                });
-                return Ok(Iteration::Attempted);
-            }
-        }
-    } else if config.execution.commit_after_task
+    if slot_root.is_none()
+        && config.execution.commit_after_task
         && let Some(git) = &workspace.git
         && !changed.is_empty()
     {
