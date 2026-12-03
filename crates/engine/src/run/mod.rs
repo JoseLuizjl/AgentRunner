@@ -1458,6 +1458,20 @@ fn run_task(
             options.retry_base,
         );
     }
+    let untouched = workspace.git.is_some() && changed.is_empty();
+    if report.status == ReportedStatus::Unknown && untouched {
+        return record_failed_attempt(
+            engine,
+            project,
+            run_id,
+            &task,
+            &session.id,
+            "the session changed nothing and did not report completion",
+            "",
+            &workspace,
+            options.retry_base,
+        );
+    }
     if config.execution.require_changes && changed.is_empty() {
         return record_failed_attempt(
             engine,
@@ -1549,7 +1563,7 @@ fn run_task(
         );
     }
 
-    let source = if gates.is_empty() {
+    let source = if gates.is_empty() || untouched {
         CompletionSource::AgentReported
     } else {
         CompletionSource::Verified

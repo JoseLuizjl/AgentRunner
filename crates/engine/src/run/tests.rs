@@ -37,6 +37,7 @@ enum Step {
     SilentWith {
         file: &'static str,
     },
+    Claim,
 }
 
 struct FakeAgent {
@@ -134,6 +135,11 @@ impl AgentExecutor for FakeAgent {
                     ..ExecutionOutcome::default()
                 }
             }
+            Step::Claim => ExecutionOutcome {
+                succeeded: true,
+                final_message: Some(report("completed", "this already works")),
+                ..ExecutionOutcome::default()
+            },
             Step::Silent => ExecutionOutcome {
                 succeeded: true,
                 final_message: Some("I looked around.".into()),
@@ -899,6 +905,47 @@ fn sessions_that_stop_without_a_report_are_continued_not_completed() {
     assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
     let task = h.store.task(task).expect("task");
     assert_eq!(task.continuations, 1);
+    assert_eq!(
+        task.completion_source,
+        Some(CompletionSource::AgentReported)
+    );
+}
+
+#[test]
+fn passing_gates_alone_never_complete_an_untouched_task() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let silent = add_task(&mut h, "Silent", Priority::High, None, 1);
+    let options = DriveOptions {
+        retry_base: chrono::Duration::milliseconds(100),
+        ..DriveOptions::default()
+    };
+    let (run, notices, _) = run_with(
+        &mut h,
+        FakeAgent::new(vec![Step::Silent]),
+        options,
+        RunBudget::default(),
+    );
+    let task = h.store.task(silent).expect("task");
+    assert_eq!(task.status, TaskStatus::Failed, "{notices:?}");
+    assert_eq!(task.completion_source, None);
+    assert_eq!(run.exit_reason, Some(ExitReason::NoActionableTasks));
+}
+
+#[test]
+fn claimed_completion_without_changes_is_not_marked_verified() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let claimed = add_task(&mut h, "Already done", Priority::High, None, 1);
+    let (run, notices, _) = run_with(
+        &mut h,
+        FakeAgent::new(vec![Step::Claim]),
+        DriveOptions::default(),
+        RunBudget::default(),
+    );
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(claimed).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
     assert_eq!(
         task.completion_source,
         Some(CompletionSource::AgentReported)
