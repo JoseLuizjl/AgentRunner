@@ -669,6 +669,7 @@ struct Workspace {
     baseline_head: Option<String>,
     baseline_dirty: Vec<String>,
     session_start_tree: Option<String>,
+    task_start_tree: Option<String>,
 }
 
 impl Workspace {
@@ -686,8 +687,10 @@ impl Workspace {
                     .collect()
             })
             .unwrap_or_default();
+        let tree = git.as_ref().and_then(|git| git.working_tree_id().ok());
         Workspace {
-            session_start_tree: git.as_ref().and_then(|git| git.working_tree_id().ok()),
+            session_start_tree: tree.clone(),
+            task_start_tree: tree,
             git,
             baseline_head,
             baseline_dirty,
@@ -731,12 +734,27 @@ impl Workspace {
             })
             .unwrap_or_default();
         let git = Git::try_open(root);
+        let tree = git.as_ref().and_then(|git| git.working_tree_id().ok());
+        let task_start_tree = checkpoint
+            .data
+            .get("baseline_tree")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| tree.clone());
         Ok(Workspace {
-            session_start_tree: git.as_ref().and_then(|git| git.working_tree_id().ok()),
+            session_start_tree: tree,
+            task_start_tree,
             git,
             baseline_head,
             baseline_dirty,
         })
+    }
+
+    fn untouched(&self) -> bool {
+        match (&self.git, &self.task_start_tree) {
+            (Some(git), Some(start)) => git.working_tree_id().is_ok_and(|now| &now == start),
+            _ => false,
+        }
     }
 
     fn progressed(&self, changed: &[String]) -> bool {
@@ -983,6 +1001,7 @@ fn checkpoint(
         "baseline_head": workspace.baseline_head,
         "baseline_dirty": workspace.baseline_dirty,
         "carry_baseline": carry_baseline,
+        "baseline_tree": workspace.task_start_tree,
     });
     if let (Some(target), serde_json::Value::Object(extra)) = (data.as_object_mut(), extra) {
         target.extend(extra);
@@ -1476,6 +1495,20 @@ fn run_task(
             options.retry_base,
         );
     }
+    let untouched = workspace.untouched();
+    if report.status == ReportedStatus::Unknown && untouched {
+        return record_failed_attempt(
+            engine,
+            project,
+            run_id,
+            &task,
+            &session.id,
+            "the session changed nothing and did not report completion",
+            "",
+            &workspace,
+            options.retry_base,
+        );
+    }
     if config.execution.require_changes && changed.is_empty() {
         return record_failed_attempt(
             engine,
@@ -1567,7 +1600,7 @@ fn run_task(
         );
     }
 
-    let source = if gates.is_empty() {
+    let source = if gates.is_empty() || untouched {
         CompletionSource::AgentReported
     } else {
         CompletionSource::Verified
