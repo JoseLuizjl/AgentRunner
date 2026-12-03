@@ -273,6 +273,14 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_run_scope(&mut self, id: &str, scope: &RunScope) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE runs SET scope = ?2 WHERE id = ?1",
+            params![id, to_json(scope)],
+        )?;
+        Ok(())
+    }
+
     pub fn set_run_auto_resumes(&mut self, id: &str, auto_resumes: u32) -> StoreResult<()> {
         self.conn().execute(
             "UPDATE runs SET auto_resumes = ?2 WHERE id = ?1",
@@ -448,6 +456,14 @@ impl Store {
                 session_from_row,
             )
             .optional()?)
+    }
+
+    pub fn interrupt_open_sessions(&mut self, run_id: &str) -> StoreResult<usize> {
+        Ok(self.conn().execute(
+            "UPDATE sessions SET status = 'interrupted', exit_reason = COALESCE(exit_reason, 'the worker stopped before the session finished'), ended_at = ?2
+             WHERE run_id = ?1 AND status = 'running'",
+            params![run_id, now_text()],
+        )?)
     }
 
     pub fn finish_session(&mut self, id: &str, outcome: &SessionOutcome) -> StoreResult<Session> {

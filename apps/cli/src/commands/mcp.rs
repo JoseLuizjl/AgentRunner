@@ -183,6 +183,7 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
                     task_id: Some(task.id),
                     run_id: None,
                     session_id: None,
+                    workdir: None,
                 },
                 &CancelFlag::new(),
                 |_| {},

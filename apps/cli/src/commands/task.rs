@@ -430,6 +430,7 @@ pub fn run(app: &mut App, command: TaskCommand) -> CliResult {
                     task_id: Some(task.id),
                     run_id: None,
                     session_id: None,
+                    workdir: None,
                 },
                 &CancelFlag::new(),
                 |gate| {

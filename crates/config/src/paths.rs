@@ -42,6 +42,10 @@ impl AppPaths {
         self.data_dir.join("logs")
     }
 
+    pub fn worktrees_dir(&self) -> PathBuf {
+        self.data_dir.join("worktrees")
+    }
+
     pub fn sessions_dir(&self) -> PathBuf {
         self.data_dir.join("sessions")
     }
