@@ -730,6 +730,24 @@ fn partial_sessions_continue_the_same_task_until_it_is_done() {
             .count(),
         2
     );
+    let sessions = h
+        .store
+        .list_sessions(Some(h.project.id), 10)
+        .expect("sessions");
+    let logs: std::collections::HashSet<_> = sessions
+        .iter()
+        .filter_map(|session| session.log_path.clone())
+        .collect();
+    assert_eq!(logs.len(), 3, "each session keeps its own log: {logs:?}");
+    let prompt_files = std::fs::read_dir(h.paths.sessions_dir().join(short(&run.id)))
+        .expect("session dir")
+        .filter(|entry| {
+            entry
+                .as_ref()
+                .is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".prompt.md"))
+        })
+        .count();
+    assert_eq!(prompt_files, 3);
 }
 
 #[test]
