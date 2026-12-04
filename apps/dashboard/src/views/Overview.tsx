@@ -1,5 +1,5 @@
 import type { ProjectDetails, UsageTotals } from "../api";
-import { RunControls } from "../actions";
+import { NewTaskButton, RunControls, StartRunButton } from "../actions";
 import { CliAction, CliCommand, Failure, Loading, PageHead, Section } from "../components";
 import { compactNumber, duration, plural, priorityLabel, relative, titleCase } from "../format";
 import { href, useApi } from "../hooks";
@@ -84,7 +84,12 @@ export function OverviewView({ slug }: { slug: string }) {
       <PageHead
         title={summary.name}
         lede={summary.description ?? summary.root}
-        action={<CliAction label="New task" command={`agent-runner -p ${summary.slug} task add "<title>"`} explanation="Tasks are created from the terminal or by agents through MCP. They appear here immediately." />}
+        action={
+          <span className="confirm">
+            <NewTaskButton slug={summary.slug} quiet />
+            <StartRunButton slug={summary.slug} milestones={data.phases} />
+          </span>
+        }
       />
       <div className="columns">
         <div>
