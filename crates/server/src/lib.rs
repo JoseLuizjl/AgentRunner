@@ -34,6 +34,20 @@ pub struct ServerState {
     pub paths: AppPaths,
     pub token: Arc<String>,
     pub port: u16,
+    /// Starts and resumes runs; without one, those requests answer that they aren't available.
+    pub launcher: Option<CliLauncher>,
+}
+
+/// Runs an `agent-runner` command (arguments after the program name) with JSON output and
+/// returns what it printed, so the dashboard starts runs exactly as the CLI does.
+pub type CliLauncher =
+    Arc<dyn Fn(&[String]) -> Result<serde_json::Value, LaunchFailure> + Send + Sync>;
+
+#[derive(Debug, Clone)]
+pub struct LaunchFailure {
+    /// The CLI's error kind, such as `not_found`, `invalid` or `unavailable`.
+    pub kind: String,
+    pub message: String,
 }
 
 pub struct Bound {
@@ -78,12 +92,17 @@ pub fn router(state: ServerState) -> Router {
         .with_state(state)
 }
 
-pub async fn serve(bound: Bound, paths: AppPaths) -> Result<(), ServerError> {
+pub async fn serve(
+    bound: Bound,
+    paths: AppPaths,
+    launcher: Option<CliLauncher>,
+) -> Result<(), ServerError> {
     let state = ServerState {
         database: paths.database(),
         paths,
         token: Arc::new(bound.token.clone()),
         port: bound.address.port(),
+        launcher,
     };
     axum::serve(bound.listener, router(state))
         .with_graceful_shutdown(async {

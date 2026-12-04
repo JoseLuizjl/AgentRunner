@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseKeys, parseLines, runSentence, statusActions } from "./actions";
+import { parseKeys, parseLines, runSentence, startRunBody, startRunCommand, statusActions } from "./actions";
 import type { ActiveRun, TaskRow } from "./api";
 import { compactNumber, projectsSentence, relative } from "./format";
 import { href, parseRoute } from "./hooks";
@@ -147,6 +147,7 @@ describe("dashboard actions", () => {
     expect(runSentence({ ...run, stop_requested: true })).toBe("Stopping after the current session");
     expect(runSentence({ ...run, status: "waiting", wait_reason: "usage limit" })).toBe("usage limit");
     expect(runSentence({ ...run, status: "paused" })).toBe("Paused");
+    expect(runSentence({ ...run, status: "paused", pause_requested: true })).toBe("Paused");
   });
 });
 
@@ -162,5 +163,26 @@ describe("agent instructions", () => {
     expect(pointerSummary({ ...report, files: [] })).toContain("no instruction files");
     expect(pointerSummary({ ...report, context: "minimal" })).toContain("minimal");
     expect(pointerSummary({ ...report, prompt_pointer: "Read CLAUDE.md" })).toBe("Read CLAUDE.md");
+  });
+});
+
+describe("starting runs", () => {
+  const base = { provider: "", scope: "next" as const, tasks: "", milestone: "M1", maxTasks: "", isolate: false };
+
+  it("sends only what was chosen", () => {
+    expect(startRunBody(base)).toEqual({ isolate: false });
+    expect(startRunBody({ ...base, provider: "codex", scope: "tasks", tasks: "hel-1, HEL-2", maxTasks: "2", isolate: true })).toEqual({
+      provider: "codex",
+      tasks: ["HEL-1", "HEL-2"],
+      max_tasks: 2,
+      isolate: true,
+    });
+    expect(startRunBody({ ...base, scope: "milestone", maxTasks: "0" })).toEqual({ milestone: "M1", isolate: false });
+  });
+
+  it("shows the matching terminal command", () => {
+    expect(startRunCommand("helix", { ...base, provider: "codex", scope: "tasks", tasks: "HEL-1", maxTasks: "1", isolate: true })).toBe(
+      "agent-runner -p helix start --provider codex -t HEL-1 --max-tasks 1 --isolate",
+    );
   });
 });

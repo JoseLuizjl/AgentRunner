@@ -44,6 +44,7 @@ fn setup() -> (tempfile::TempDir, ServerState) {
         paths,
         token: std::sync::Arc::new(TOKEN.into()),
         port: PORT,
+        launcher: None,
     };
     (dir, state)
 }
@@ -370,6 +371,162 @@ fn change(
         builder = builder.header(header::ORIGIN, origin);
     }
     builder.body(Body::from(body.to_string())).expect("request")
+}
+
+#[tokio::test]
+async fn runs_are_started_and_resumed_through_the_cli_with_checked_arguments() {
+    use std::sync::{Arc, Mutex};
+
+    let (_dir, mut state) = setup();
+    let unavailable = router(state.clone())
+        .oneshot(change(
+            Method::POST,
+            "/api/v1/projects/demo/runs",
+            serde_json::json!({}),
+            None,
+        ))
+        .await
+        .expect("call");
+    assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let calls: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let recorded = calls.clone();
+    state.launcher = Some(Arc::new(move |args: &[String]| {
+        recorded.lock().expect("lock").push(args.to_vec());
+        if args.iter().any(|arg| arg == "--milestone") {
+            return Err(agent_runner_server::LaunchFailure {
+                kind: "not_found".into(),
+                message: "nothing to run: no actionable tasks".into(),
+            });
+        }
+        Ok(serde_json::json!({ "run": { "id": "run-1" } }))
+    }));
+    let (database, app) = (state.database.clone(), router(state));
+    let post = |uri: &str, body: serde_json::Value| {
+        app.clone().oneshot(change(Method::POST, uri, body, None))
+    };
+
+    let started = post(
+        "/api/v1/projects/demo/runs",
+        serde_json::json!({ "provider": "codex", "tasks": ["dem-2", " "], "max_tasks": 1, "isolate": true }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(started.status(), StatusCode::OK);
+    assert_eq!(json(started).await["run"]["id"], "run-1");
+    assert_eq!(
+        calls.lock().expect("lock")[0],
+        [
+            "--project",
+            "demo",
+            "start",
+            "--detach",
+            "--provider",
+            "codex",
+            "--task",
+            "DEM-2",
+            "--max-tasks",
+            "1",
+            "--isolate"
+        ]
+    );
+
+    for (body, status) in [
+        (
+            serde_json::json!({ "provider": "codex; rm -rf /" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            serde_json::json!({ "tasks": ["DEM-99"] }),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            serde_json::json!({ "max_tasks": 0 }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            serde_json::json!({ "branch": "main" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let response = post("/api/v1/projects/demo/runs", body.clone())
+            .await
+            .expect("call");
+        assert_eq!(response.status(), status, "{body}");
+    }
+    assert_eq!(
+        calls.lock().expect("lock").len(),
+        1,
+        "rejected requests launch nothing"
+    );
+
+    let mut store = Store::open(&database).expect("store");
+    let project = store.find_project("demo").expect("project");
+    let milestone = store
+        .create_milestone(
+            project.id,
+            &agent_runner_store::NewMilestone {
+                title: "Pricing".into(),
+                description: None,
+                key: None,
+                source_ref: None,
+            },
+        )
+        .expect("milestone");
+    let refused = post(
+        "/api/v1/projects/demo/runs",
+        serde_json::json!({ "milestone": milestone.key }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(
+        refused.status(),
+        StatusCode::NOT_FOUND,
+        "the CLI's error is passed on"
+    );
+    assert!(
+        json(refused).await["error"]
+            .as_str()
+            .is_some_and(|m| m.contains("nothing to run"))
+    );
+
+    let mut new_run = |status| {
+        store
+            .create_run(&agent_runner_store::NewRun {
+                project_id: project.id,
+                provider: "codex".into(),
+                workflow: "default".into(),
+                scope: Default::default(),
+                budget: Default::default(),
+                allow_provider_fallback: false,
+                status,
+            })
+            .expect("run")
+    };
+    let run = new_run(agent_runner_core::RunStatus::Running);
+    let paused = new_run(agent_runner_core::RunStatus::Paused);
+    let busy = post("/api/v1/projects/demo/runs", serde_json::json!({}))
+        .await
+        .expect("call");
+    assert_eq!(busy.status(), StatusCode::CONFLICT, "one run per checkout");
+    let resume_running = post(
+        &format!("/api/v1/runs/{}/resume", run.id),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("call");
+    assert_eq!(resume_running.status(), StatusCode::CONFLICT);
+    let resumed = post(
+        &format!("/api/v1/runs/{}/resume", paused.id),
+        serde_json::json!({}),
+    )
+    .await
+    .expect("call");
+    assert_eq!(resumed.status(), StatusCode::OK);
+    assert_eq!(
+        calls.lock().expect("lock").last().cloned().expect("call"),
+        ["resume", "--detach", paused.id.as_str()]
+    );
 }
 
 #[tokio::test]

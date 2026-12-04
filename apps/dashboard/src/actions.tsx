@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import type { ActiveRun } from "./api";
 import { CliCommand } from "./components";
 import { relative, titleCase } from "./format";
-import { href, useAction } from "./hooks";
+import { href, useAction, useApi } from "./hooks";
 import { ProviderBadge } from "./icons";
 
 export const PRIORITIES = ["critical", "high", "medium", "low"] as const;
@@ -59,7 +59,7 @@ function Problem({ message }: { message: string | null }) {
   ) : null;
 }
 
-export function NewTaskButton({ slug }: { slug: string }) {
+export function NewTaskButton({ slug, quiet = false }: { slug: string; quiet?: boolean }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -90,7 +90,7 @@ export function NewTaskButton({ slug }: { slug: string }) {
   };
   return (
     <>
-      <button type="button" className="button" onClick={() => setOpen(true)}>
+      <button type="button" className={quiet ? "button quiet" : "button"} onClick={() => setOpen(true)}>
         New task
       </button>
       <Dialog title="New task" open={open} onClose={close}>
@@ -269,13 +269,136 @@ export function TaskControls({ slug, task }: { slug: string; task: EditableTask 
   );
 }
 
+export interface StartRunForm {
+  provider: string;
+  scope: "next" | "tasks" | "milestone";
+  tasks: string;
+  milestone: string;
+  maxTasks: string;
+  isolate: boolean;
+}
+
+export function startRunBody(form: StartRunForm): Record<string, unknown> {
+  const maxTasks = Number.parseInt(form.maxTasks, 10);
+  return {
+    ...(form.provider ? { provider: form.provider } : {}),
+    ...(form.scope === "tasks" ? { tasks: parseKeys(form.tasks) } : {}),
+    ...(form.scope === "milestone" && form.milestone ? { milestone: form.milestone } : {}),
+    ...(Number.isFinite(maxTasks) && maxTasks > 0 ? { max_tasks: maxTasks } : {}),
+    isolate: form.isolate,
+  };
+}
+
+/** The terminal command that starts the same run. */
+export function startRunCommand(slug: string, form: StartRunForm): string {
+  const body = startRunBody(form);
+  const parts = ["agent-runner", "-p", slug, "start"];
+  if (typeof body.provider === "string") parts.push("--provider", body.provider);
+  for (const key of (body.tasks as string[] | undefined) ?? []) parts.push("-t", key);
+  if (typeof body.milestone === "string") parts.push("--milestone", body.milestone);
+  if (typeof body.max_tasks === "number") parts.push("--max-tasks", String(body.max_tasks));
+  if (form.isolate) parts.push("--isolate");
+  return parts.join(" ");
+}
+
+export function StartRunButton({ slug, milestones }: { slug: string; milestones: { key: string; title: string }[] }) {
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState<StartRunForm>({ provider: "", scope: "next", tasks: "", milestone: milestones[0]?.key ?? "", maxTasks: "", isolate: false });
+  const settings = useApi<{ run_providers: string[]; default_provider: string | null }>(open ? "/settings" : null);
+  const action = useAction();
+  const update = (change: Partial<StartRunForm>) => setForm((current) => ({ ...current, ...change }));
+  const close = () => {
+    setOpen(false);
+    action.clear();
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const result = await action.run("POST", `/projects/${encodeURIComponent(slug)}/runs`, startRunBody(form));
+    if (result) close();
+  };
+  const fallback = settings.data?.default_provider;
+  const incomplete = (form.scope === "tasks" && parseKeys(form.tasks).length === 0) || (form.scope === "milestone" && !form.milestone);
+  return (
+    <>
+      <button type="button" className="button" onClick={() => setOpen(true)}>
+        Start run
+      </button>
+      <Dialog title="Start a run" open={open} onClose={close}>
+        <form className="form" onSubmit={(event) => void submit(event)}>
+          <div className="field-row">
+            <label className="field">
+              <span>Agent</span>
+              <select value={form.provider} onChange={(event) => update({ provider: event.target.value })}>
+                <option value="">{fallback ? `Default (${titleCase(fallback)})` : "Project default"}</option>
+                {(settings.data?.run_providers ?? []).map((name) => (
+                  <option key={name} value={name}>
+                    {titleCase(name)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Work on</span>
+              <select value={form.scope} onChange={(event) => update({ scope: event.target.value as StartRunForm["scope"] })}>
+                <option value="next">Next ready tasks</option>
+                <option value="tasks">Specific tasks</option>
+                {milestones.length > 0 ? <option value="milestone">A milestone</option> : null}
+              </select>
+            </label>
+          </div>
+          {form.scope === "tasks" ? (
+            <label className="field">
+              <span>Task keys</span>
+              <input value={form.tasks} onChange={(event) => update({ tasks: event.target.value })} placeholder="For example HEL-1, HEL-2" autoFocus />
+            </label>
+          ) : null}
+          {form.scope === "milestone" ? (
+            <label className="field">
+              <span>Milestone</span>
+              <select value={form.milestone} onChange={(event) => update({ milestone: event.target.value })}>
+                {milestones.map((milestone) => (
+                  <option key={milestone.key} value={milestone.key}>
+                    {milestone.key} {milestone.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <label className="field">
+            <span>Stop after this many tasks (empty for the configured budget)</span>
+            <input type="number" min={1} max={1000} value={form.maxTasks} onChange={(event) => update({ maxTasks: event.target.value })} />
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={form.isolate} onChange={(event) => update({ isolate: event.target.checked })} />
+            <span>Work in a separate worktree and commit verified tasks to a branch, leaving your checkout untouched</span>
+          </label>
+          <Problem message={action.error} />
+          <div className="form-actions">
+            <button type="button" className="button quiet" onClick={close}>
+              Cancel
+            </button>
+            <button type="submit" className="button" disabled={action.pending || incomplete}>
+              {action.pending ? "Starting…" : "Start run"}
+            </button>
+          </div>
+          <p className="note">
+            The run continues in the background after you close the dashboard. From a terminal: <CliCommand command={startRunCommand(slug, form)} />
+          </p>
+        </form>
+      </Dialog>
+    </>
+  );
+}
+
 export function runSentence(run: ActiveRun): string {
   if (run.stop_requested) return "Stopping after the current session";
-  if (run.pause_requested) return "Pausing after the current task";
+  if (run.pause_requested && run.status !== "paused") return "Pausing after the current task";
   if (run.status === "waiting") return run.resume_at ? `Waiting until ${new Date(run.resume_at).toLocaleTimeString()}${run.wait_reason ? ` · ${run.wait_reason}` : ""}` : (run.wait_reason ?? "Waiting");
   if (run.status === "running") return `Running since ${relative(run.started_at)}`;
   return titleCase(run.status);
 }
+
+const RESUMABLE = ["paused", "waiting", "interrupted", "queued"];
 
 export function RunControls({ run }: { run: ActiveRun }) {
   const [confirmStop, setConfirmStop] = useState(false);
@@ -291,7 +414,6 @@ export function RunControls({ run }: { run: ActiveRun }) {
         <span className="sub">
           {runSentence(run)} · {run.tasks_completed} done
         </span>
-        {run.status === "paused" || run.status === "interrupted" ? <CliCommand command={`agent-runner resume ${run.id.slice(0, 8)}`} /> : null}
         <Problem message={action.error} />
       </span>
       {settled ? null : confirmStop ? (
@@ -305,7 +427,12 @@ export function RunControls({ run }: { run: ActiveRun }) {
         </span>
       ) : (
         <span className="confirm">
-          {run.status !== "paused" && !run.pause_requested ? (
+          {RESUMABLE.includes(run.status) ? (
+            <button type="button" className="button" disabled={action.pending} onClick={() => void action.run("POST", `/runs/${run.id}/resume`, {})}>
+              Resume
+            </button>
+          ) : null}
+          {(run.status === "running" || run.status === "waiting") && !run.pause_requested ? (
             <button type="button" className="button quiet" disabled={action.pending} onClick={() => void action.run("POST", `/runs/${run.id}/pause`, {})}>
               Pause
             </button>
