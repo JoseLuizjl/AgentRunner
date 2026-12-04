@@ -291,6 +291,7 @@ fn task_row(
 }
 
 async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String>) -> ApiResult {
+    let paths = state.paths.clone();
     with_store(&state, move |store| {
         let project = store.find_project(&slug)?;
         let tasks = store.list_tasks(project.id, &TaskFilter::default())?;
@@ -360,12 +361,13 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
         let failing_checks = latest_by_gate.values().filter(|passed| !**passed).count();
         let repositories = store.list_components(project.id)?.iter().filter(|c| matches!(c.kind, ComponentKind::Repository | ComponentKind::Worktree)).count();
         let documents = store.list_documents(project.id, None)?.len();
-        let (gates, gates_trusted) = match agent_runner_config::ProjectConfig::load(Path::new(&project.root_path)) {
-            Ok((config, Some(hash))) => {
-                let trusted = store.trusted_config_hash(project.id)?.as_deref() == Some(hash.as_str());
-                (config.verify.len(), trusted)
+        let (gates, gates_trusted) = match agent_runner_config::ProjectConfig::load_for(&paths, &project.slug, Path::new(&project.root_path)) {
+            Ok(loaded) => {
+                let approved = store.trusted_config_hash(project.id)?;
+                let gates = loaded.config.verify.len();
+                (gates, gates > 0 && loaded.trusted(approved.as_deref()))
             }
-            _ => (0, false),
+            Err(_) => (0, false),
         };
         let tokens: u64 = store
             .list_sessions(Some(project.id), 10_000)?

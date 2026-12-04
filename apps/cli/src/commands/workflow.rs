@@ -1,6 +1,3 @@
-use std::path::Path;
-
-use agent_runner_config::ProjectConfig;
 use agent_runner_engine::workflows::Mode;
 use serde_json::json;
 
@@ -28,7 +25,7 @@ fn entries(app: &mut App) -> CliResult<Vec<Entry>> {
         })
         .collect();
     if let Ok(project) = app.project() {
-        let (config, _) = ProjectConfig::load(Path::new(&project.root_path))?;
+        let config = app.project_config(&project)?.config;
         for workflow in config.workflow {
             list.retain(|entry| entry.name != workflow.name);
             list.push(Entry {
@@ -99,7 +96,7 @@ pub fn run(app: &mut App, command: WorkflowCommand) -> CliResult {
 fn run_named(app: &mut App, name: &str, args: ModeArgs) -> CliResult {
     if let Some(mode) = Mode::all().iter().find(|mode| mode.name() == name) {
         let project = app.project()?;
-        let (config, _) = ProjectConfig::load(Path::new(&project.root_path))?;
+        let config = app.project_config(&project)?.config;
         if !config.workflow.iter().any(|w| w.name == name) {
             return crate::commands::run::mode(app, *mode, args, None);
         }
@@ -109,7 +106,7 @@ fn run_named(app: &mut App, name: &str, args: ModeArgs) -> CliResult {
         .find(|e| e.name == name)
         .ok_or_else(|| {
             CliError::not_found(format!("no workflow named '{name}'"))
-                .with_hint("list them with `agent-runner workflow list`, or add [[workflow]] entries to .agent-runner/project.toml")
+                .with_hint("list them with `agent-runner workflow list`, or add [[workflow]] entries with `agent-runner project config --edit`")
         })?;
     single_request(
         app,

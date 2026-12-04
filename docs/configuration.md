@@ -63,9 +63,11 @@ Memory search is full-text by default. With `[memory] embeddings = "ollama"`, `m
 
 You need [Ollama](https://ollama.com) running with an embedding model pulled, for example `ollama pull all-minilm`. If it isn't reachable, searches fall back to full-text results and say so.
 
-## .agent-runner/project.toml
+## Project configuration
 
-This file belongs to the repository and tells Agent Runner how to verify work. `agent-runner init` creates it with the build and test commands it can detect (Cargo, npm, pnpm, yarn or bun scripts, pytest, Go, .NET, Gradle, and CMake presets for your platform) and trusts it. Check what it found: a build that needs a special environment, such as a Visual Studio developer shell, usually needs the project's own build script instead.
+Each project has a configuration file that tells Agent Runner how to verify work and which provider to use. It lives in Agent Runner's config directory, as `projects/<project slug>.toml`, so registering and managing a project adds nothing to its repository. `agent-runner init` creates it with the build and test commands it can detect (Cargo, npm, pnpm, yarn or bun scripts, pytest, Go, .NET, Gradle, and CMake presets for your platform). Check what it found with `agent-runner project config` and change it with `agent-runner project config --edit`: a build that needs a special environment, such as a Visual Studio developer shell, usually needs the project's own build script instead.
+
+A team that wants the configuration in version control can keep it in the repository as `.agent-runner/project.toml` (`agent-runner init --in-repo`). When that file exists it is used instead of the external one, and because it comes with the repository its commands only run after you approve its exact content with `agent-runner project trust --yes`. Projects set up before version 0.2 have this file and keep working as before.
 
 ```toml
 [project]

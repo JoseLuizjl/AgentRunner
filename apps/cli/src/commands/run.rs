@@ -1,6 +1,4 @@
-use std::path::Path;
-
-use agent_runner_config::{AppConfig, ProjectConfig};
+use agent_runner_config::AppConfig;
 use agent_runner_core::{Priority, Project, Run, RunBudget, RunScope, RunStatus, TaskStatus};
 use agent_runner_engine::organizer::{self, TaskInput};
 use agent_runner_engine::run::{self, DriveOptions, Engine, Notice, RunRequest};
@@ -22,7 +20,10 @@ fn resolve_provider(app: &App, project: &Project, explicit: Option<&str>) -> Cli
     if let Some(provider) = explicit {
         return Ok(provider.to_string());
     }
-    let (config, _) = ProjectConfig::load(Path::new(&project.root_path)).unwrap_or_default();
+    let config = app
+        .project_config(project)
+        .map(|loaded| loaded.config)
+        .unwrap_or_default();
     if let Some(provider) = config
         .execution
         .provider
@@ -40,7 +41,7 @@ fn resolve_provider(app: &App, project: &Project, explicit: Option<&str>) -> Cli
         [] => Err(CliError::unavailable("no supported coding agent is installed")
             .with_hint("install Claude Code, Codex or Antigravity, or configure a command provider in config.toml")),
         many => Err(CliError::invalid(format!("choose a provider with --provider ({})", many.join(", ")))
-            .with_hint("or set default_provider in config.toml or [execution] provider in .agent-runner/project.toml")),
+            .with_hint("or set default_provider in config.toml or [execution] provider in the project configuration")),
     }
 }
 

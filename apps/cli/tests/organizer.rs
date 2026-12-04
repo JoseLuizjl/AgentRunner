@@ -168,6 +168,23 @@ fn init_writes_trusted_configuration_with_detected_commands() {
         .filter_map(|v| v["run"].as_str())
         .collect();
     assert!(runs.contains(&"cargo test --workspace"));
+    assert!(
+        !root.join(".agent-runner").exists(),
+        "init adds nothing to the repository"
+    );
+    let config = in_project(&sandbox, &root, &["project", "config"]);
+    assert_eq!(config["source"], "external");
+    assert!(
+        config["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("rusty.toml")),
+        "{config}"
+    );
+    let in_repo = sandbox.mkdir("shared");
+    sandbox.write("shared/Cargo.toml", "[package]\nname = \"shared\"\n");
+    let init = in_project(&sandbox, &in_repo, &["init", "--in-repo"]);
+    assert_eq!(init["trusted"], true);
+    assert!(in_repo.join(".agent-runner").join("project.toml").is_file());
 }
 
 #[test]

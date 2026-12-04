@@ -279,7 +279,7 @@ fn harness(gates: Vec<VerificationCommand>) -> Harness {
             verify: gates,
             ..ProjectConfig::default()
         }
-        .save(&root)
+        .save_to(&ProjectConfig::repository_path(&root))
         .expect("config");
         store
             .set_trusted_config_hash(project.id, Some(&hash))
@@ -678,7 +678,7 @@ fn untrusted_configuration_stops_before_executing() {
         verify: vec![absent_gate("x")],
         ..ProjectConfig::default()
     }
-    .save(&h.root)
+    .save_to(&ProjectConfig::repository_path(&h.root))
     .expect("config");
     let task = add_task(&mut h, "Guarded", Priority::High, None, 1);
     let (run, _, prompts) = run_with(
@@ -730,7 +730,9 @@ fn retries_keep_the_original_baseline_so_task_edits_still_count() {
         },
         ..ProjectConfig::default()
     };
-    let hash = config.save(&h.root).expect("config");
+    let hash = config
+        .save_to(&ProjectConfig::repository_path(&h.root))
+        .expect("config");
     h.store
         .set_trusted_config_hash(h.project.id, Some(&hash))
         .expect("trust");
@@ -847,7 +849,9 @@ fn continuations_are_bounded_and_then_count_as_attempts() {
     let mut h = harness(vec![]);
     let mut config = ProjectConfig::default();
     config.execution.max_continuations = 1;
-    let hash = config.save(&h.root).expect("config");
+    let hash = config
+        .save_to(&ProjectConfig::repository_path(&h.root))
+        .expect("config");
     h.store
         .set_trusted_config_hash(h.project.id, Some(&hash))
         .expect("trust");
@@ -1438,7 +1442,9 @@ fn a_reviewer_can_send_verified_work_back_before_completion() {
         }),
         ..ProjectConfig::default()
     };
-    let hash = config.save(&h.root).expect("config");
+    let hash = config
+        .save_to(&ProjectConfig::repository_path(&h.root))
+        .expect("config");
     h.store
         .set_trusted_config_hash(h.project.id, Some(&hash))
         .expect("trust");

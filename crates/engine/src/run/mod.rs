@@ -1261,9 +1261,9 @@ fn run_task(
             ));
         }
     };
-    let (config, _) = ProjectConfig::load(project_root)?;
+    let config = ProjectConfig::load_for(engine.paths, &project.slug, project_root)?.config;
     let gates: Vec<VerificationCommand> =
-        match verification::trusted_commands(engine.store, project) {
+        match verification::trusted_commands(engine.store, engine.paths, project) {
             Ok(gates) => gates,
             Err(EngineError::PermissionRequired(message)) => {
                 return Ok(Iteration::Fatal(

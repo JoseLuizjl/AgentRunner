@@ -61,8 +61,13 @@ pub enum Command {
         name: Option<String>,
         #[arg(long, help = "Organization level: lightweight, structured or full")]
         level: Option<String>,
-        #[arg(long, help = "Overwrite an existing .agent-runner/project.toml")]
+        #[arg(long, help = "Overwrite an existing project configuration")]
         force: bool,
+        #[arg(
+            long,
+            help = "Write the configuration to .agent-runner/project.toml in the repository instead of Agent Runner's config directory"
+        )]
+        in_repo: bool,
     },
     #[command(about = "Create, schedule and track tasks")]
     Task {
@@ -412,8 +417,16 @@ pub enum ProjectCommand {
         )]
         profiles: Vec<String>,
     },
+    #[command(about = "Show where the project's configuration is stored and what it contains")]
+    Config {
+        #[arg(
+            long,
+            help = "Open the configuration in $VISUAL, $EDITOR or Notepad, creating it if needed"
+        )]
+        edit: bool,
+    },
     #[command(
-        about = "Show the commands in .agent-runner/project.toml and approve them with --yes"
+        about = "Show the commands in a repository's .agent-runner/project.toml and approve them with --yes"
     )]
     Trust {
         #[arg(long, help = "Record the current file content as trusted")]

@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use agent_runner_config::{ProjectConfig, VerificationCommand};
+use agent_runner_config::{AppPaths, ProjectConfig, VerificationCommand};
 use agent_runner_core::Project;
 use agent_runner_core::text::{excerpt, redact_secrets};
 use agent_runner_git::Git;
@@ -75,24 +75,22 @@ pub struct VerificationContext<'a> {
 
 pub fn trusted_commands(
     store: &Store,
+    paths: &AppPaths,
     project: &Project,
 ) -> EngineResult<Vec<VerificationCommand>> {
     let root = Path::new(&project.root_path);
-    let (config, hash) = ProjectConfig::load(root)?;
-    let Some(hash) = hash else {
-        return Ok(Vec::new());
-    };
-    if config.verify.is_empty() {
+    let loaded = ProjectConfig::load_for(paths, &project.slug, root)?;
+    if loaded.config.verify.is_empty() {
         return Ok(Vec::new());
     }
-    let trusted = store.trusted_config_hash(project.id)?;
-    if trusted.as_deref() != Some(hash.as_str()) {
+    let approved = store.trusted_config_hash(project.id)?;
+    if !loaded.trusted(approved.as_deref()) {
         return Err(EngineError::PermissionRequired(format!(
             "{} has verification commands that have not been approved since it last changed; review it and run `agent-runner project trust`",
-            ProjectConfig::path_for(root).display()
+            loaded.path.display()
         )));
     }
-    Ok(config.verify)
+    Ok(loaded.config.verify)
 }
 
 fn environment_label() -> String {
@@ -206,26 +204,31 @@ mod tests {
             verify: vec![gate("test", "exit 0", true)],
             ..ProjectConfig::default()
         };
-        let hash = config.save(dir.path()).expect("save");
+        let hash = config
+            .save_to(&ProjectConfig::repository_path(dir.path()))
+            .expect("save");
         let (mut store, project) = project_in(dir.path());
+        let paths = AppPaths::rooted(&dir.path().join("home"));
         assert!(matches!(
-            trusted_commands(&store, &project),
+            trusted_commands(&store, &paths, &project),
             Err(EngineError::PermissionRequired(_))
         ));
         store
             .set_trusted_config_hash(project.id, Some(&hash))
             .expect("trust");
         assert_eq!(
-            trusted_commands(&store, &project).expect("trusted").len(),
+            trusted_commands(&store, &paths, &project)
+                .expect("trusted")
+                .len(),
             1
         );
         std::fs::write(
-            ProjectConfig::path_for(dir.path()),
+            ProjectConfig::repository_path(dir.path()),
             "verify = [{ name = \"x\", run = \"evil\" }]\n",
         )
         .expect("tamper");
         assert!(matches!(
-            trusted_commands(&store, &project),
+            trusted_commands(&store, &paths, &project),
             Err(EngineError::PermissionRequired(_))
         ));
     }
