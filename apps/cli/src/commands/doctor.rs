@@ -132,7 +132,18 @@ fn run_checks(app: &mut App) -> Vec<Check> {
         ("aider", "aider"),
     ] {
         match tool_version(program, &["--version"]) {
-            Some(version) => checks.push(Check::new(name, "ok", version)),
+            Some(version) => {
+                checks.push(Check::new(name, "ok", version));
+                if program == "codex" {
+                    for note in agent_runner_providers::codex::environment_notes() {
+                        checks.push(Check::new(
+                            "codex sandbox",
+                            "info",
+                            format!("{note}; Agent Runner runs verification commands outside the sandbox"),
+                        ));
+                    }
+                }
+            }
             None => checks.push(Check::new(name, "info", "not installed")),
         }
     }

@@ -71,7 +71,8 @@ export function SessionDetail({ id }: { id: string }) {
   if (!data) return null;
   const { session } = data;
   const usage = session.usage;
-  const total = (usage.input_tokens ?? 0) + (usage.cache_read_tokens ?? 0) + (usage.cache_write_tokens ?? 0);
+  const fresh = (usage.input_tokens ?? 0) + (usage.cache_write_tokens ?? 0);
+  const cached = usage.cache_read_tokens ? ` · ${compactNumber(usage.cache_read_tokens)} cached` : "";
   return (
     <div className="page">
       <a className="back" href="#/sessions">
@@ -87,7 +88,7 @@ export function SessionDetail({ id }: { id: string }) {
         <dd>{duration(session.started_at, session.ended_at)}</dd>
         <dt>Tokens</dt>
         <dd>
-          {usage.source === "unavailable" ? "Not reported by this provider" : `${compactNumber(total)} in (incl. cache) · ${compactNumber(usage.output_tokens ?? 0)} out · ${titleCase(usage.source)}`}
+          {usage.source === "unavailable" ? "Not reported by this provider" : `${compactNumber(fresh)} in · ${compactNumber(usage.output_tokens ?? 0)} out${cached} · ${titleCase(usage.source)}`}
         </dd>
         {usage.cost_usd !== null ? (
           <>

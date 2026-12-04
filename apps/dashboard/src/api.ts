@@ -50,7 +50,7 @@ export interface ProjectDetails {
   working: { key: string; title: string; status: string; attempt: number; provider: string | null; started_at: string | null }[];
   next: TaskRow[];
   recently: { kind: string; message: string; at: string }[];
-  about: { gates: number; gates_trusted: boolean; checks: number; failing_checks: number; repositories: number; documents: number; tokens: number; sessions: number };
+  about: { gates: number; gates_trusted: boolean; checks: number; failing_checks: number; repositories: number; documents: number; usage: UsageTotals; sessions: number };
 }
 
 export interface Session {
@@ -102,4 +102,12 @@ export async function api<T>(path: string): Promise<T> {
     throw new ApiError(response.status, message);
   }
   return (await response.json()) as T;
+}
+
+export interface UsageTotals {
+  sessions_reported: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
 }

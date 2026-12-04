@@ -2,7 +2,7 @@ mod adapter;
 mod antigravity;
 mod classify;
 mod claude;
-mod codex;
+pub mod codex;
 mod command;
 mod types;
 
@@ -73,7 +73,7 @@ fn adapter_for(name: &str, config: &ProviderConfig) -> Result<Box<dyn Adapter>, 
             program: config.command.clone().unwrap_or_else(|| name.to_string()),
         })),
         ("claude", _) | (_, Some("claude")) => Ok(Box::new(claude::ClaudeCode)),
-        ("codex", _) | (_, Some("codex")) => Ok(Box::new(codex::Codex)),
+        ("codex", _) | (_, Some("codex")) => Ok(Box::new(codex::Codex::from_environment())),
         ("antigravity" | "agy", _) | (_, Some("antigravity")) => {
             Ok(Box::new(antigravity::Antigravity))
         }

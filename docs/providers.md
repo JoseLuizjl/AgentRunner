@@ -23,7 +23,11 @@ From the event stream Agent Runner takes the session id and model, the commands 
 
 Agent Runner runs `codex exec --sandbox <mode> --cd <project> --json --skip-git-repo-check -` with the prompt on standard input. The sandbox defaults to `workspace-write`; planning sessions use `read-only`. Change it with `providers.codex.sandbox`.
 
-From the event stream it takes the thread id, agent messages, executed commands, file changes, token usage and failures. Sign-in status comes from `codex login status`. Codex doesn't report remaining quota, so a reset time is only known when its error message states one.
+From the event stream it takes the thread id, agent messages, executed commands, file changes, token usage and failures. Sign-in status comes from `codex login status`. Codex doesn't report remaining quota, so a reset time is only known when its error message states one. Codex counts cached input inside its input total; Agent Runner stores the cached part separately, and the CLI and dashboard show new input, output and cached reads apart, since cached reads dominate long sessions and cost far less.
+
+`codex exec` runs with approvals disabled and refuses MCP tool calls that would need approval, which by default includes Agent Runner's own tools. When your Codex configuration has an MCP server that runs `agent-runner mcp serve`, Agent Runner adds `-c mcp_servers.<name>.default_tools_approval_mode="approve"` to its sessions so the agent can use those tools. Your configuration file isn't changed and other servers are unaffected.
+
+Commands the agent runs go through the Codex sandbox, not your shell. With `[windows] sandbox = "elevated"` they run as separate sandbox accounts that can't use the Windows Credential Manager, and the `workspace-write` sandbox has no network access unless `sandbox_workspace_write.network_access = true`. Tests that store credentials or tools like `gh` can therefore fail in a session while working in your terminal. `agent-runner doctor` points this out; Agent Runner's own verification runs outside the sandbox.
 
 ## Antigravity
 

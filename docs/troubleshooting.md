@@ -14,6 +14,9 @@ Sign in with the agent's own CLI (`claude auth login` or `codex login`) and run 
 **Tasks fail with "no repository changes were observed" or "did not report completion"**
 The agent ended without changing anything and without a result block. `agent-runner session show <id>` and `agent-runner session log <id>` show the prompt and what happened. Sharper acceptance criteria help, and so do verification commands, which let Agent Runner decide completion without relying on the agent's report.
 
+**Codex sessions report OS error 1312, Credential Manager failures or no GitHub access**
+These come from the Codex sandbox, not from Agent Runner (see [Codex](providers.md#codex)); `agent-runner doctor` shows which sandbox settings apply. Agent Runner runs verification outside the sandbox and treats these blockers accordingly. If a task really needs network access inside the session, set `sandbox_workspace_write.network_access = true` in your Codex configuration.
+
 **The agent says it couldn't run the tests**
 Claude Code runs with only the project's verification commands pre-approved. That's enough for Agent Runner to verify the work. If the agent needs other commands, change `providers.claude.permission_mode` or pass `--allowedTools` through `providers.claude.extra_args`.
 

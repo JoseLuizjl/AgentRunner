@@ -136,11 +136,13 @@ dependencies = [
  "agent-runner-core",
  "agent-runner-process",
  "chrono",
+ "directories",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

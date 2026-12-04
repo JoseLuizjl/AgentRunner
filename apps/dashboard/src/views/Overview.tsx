@@ -1,4 +1,4 @@
-import type { ProjectDetails } from "../api";
+import type { ProjectDetails, UsageTotals } from "../api";
 import { CliAction, CliCommand, Failure, Loading, PageHead, Section } from "../components";
 import { compactNumber, duration, plural, priorityLabel, relative, titleCase } from "../format";
 import { href, useApi } from "../hooks";
@@ -187,7 +187,7 @@ export function OverviewView({ slug }: { slug: string }) {
             </li>
             <li>
               <span>Agent usage</span>
-              <span>{data.about.tokens > 0 ? `${compactNumber(data.about.tokens)} tokens` : "None recorded"}</span>
+              <span>{usageLine(data.about.usage)}</span>
             </li>
             <li>
               <span>Mode</span>
@@ -199,4 +199,11 @@ export function OverviewView({ slug }: { slug: string }) {
       </div>
     </div>
   );
+}
+
+function usageLine(usage: UsageTotals): string {
+  if (usage.sessions_reported === 0) return "None reported";
+  const fresh = usage.input_tokens + usage.cache_write_tokens;
+  const cached = usage.cache_read_tokens > 0 ? ` · ${compactNumber(usage.cache_read_tokens)} cached` : "";
+  return `${compactNumber(fresh)} in · ${compactNumber(usage.output_tokens)} out${cached}`;
 }
