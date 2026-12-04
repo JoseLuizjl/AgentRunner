@@ -6,7 +6,7 @@ Start with `agent-runner doctor` and `agent-runner provider doctor <name>`. For 
 Run `agent-runner project add .` in the project, or pass `--project <slug>`.
 
 **A run stops with `permission_required`**
-`.agent-runner/project.toml` was never approved or has changed since. Look at it with `agent-runner project trust`, then approve it with `agent-runner project trust --yes`.
+The repository's `.agent-runner/project.toml` was never approved or has changed since. Look at it with `agent-runner project trust`, then approve it with `agent-runner project trust --yes`.
 
 **A run stops with `authentication_required`**
 Sign in with the agent's own CLI (`claude auth login` or `codex login`) and run `agent-runner resume`.

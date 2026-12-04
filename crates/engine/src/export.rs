@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use agent_runner_config::ProjectConfig;
+use agent_runner_config::{AppPaths, ProjectConfig};
 use agent_runner_core::{DocumentKind, Project, Task, TaskStatus};
 use agent_runner_store::{Store, TaskFilter};
 use serde_json::json;
@@ -17,7 +17,11 @@ fn checkbox(task: &Task) -> &'static str {
     }
 }
 
-pub fn render_project_md(store: &Store, project: &Project) -> EngineResult<String> {
+pub fn render_project_md(
+    store: &Store,
+    paths: &AppPaths,
+    project: &Project,
+) -> EngineResult<String> {
     let mut out = String::new();
     let _ = writeln!(out, "# {}\n", project.name);
     if let Some(description) = &project.description {
@@ -45,7 +49,9 @@ pub fn render_project_md(store: &Store, project: &Project) -> EngineResult<Strin
             let _ = writeln!(out, "- `{path}` ({})", component.kind);
         }
     }
-    let (config, _) = ProjectConfig::load(Path::new(&project.root_path)).unwrap_or_default();
+    let config = ProjectConfig::load_for(paths, &project.slug, Path::new(&project.root_path))
+        .map(|loaded| loaded.config)
+        .unwrap_or_default();
     if !config.verify.is_empty() {
         let _ = writeln!(out, "\n## Verification\n");
         for command in &config.verify {
@@ -225,12 +231,13 @@ pub fn features_json(store: &Store, project: &Project) -> EngineResult<serde_jso
 
 pub fn export_project(
     store: &Store,
+    paths: &AppPaths,
     project: &Project,
     directory: &Path,
 ) -> EngineResult<Vec<PathBuf>> {
     std::fs::create_dir_all(directory)?;
     let files: Vec<(&str, String)> = vec![
-        ("PROJECT.md", render_project_md(store, project)?),
+        ("PROJECT.md", render_project_md(store, paths, project)?),
         ("ROADMAP.md", render_roadmap_md(store, project)?),
         ("PROGRESS.md", render_progress_md(store, project)?),
         ("CHECKPOINT.md", render_checkpoint_md(store, project)?),

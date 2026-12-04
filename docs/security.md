@@ -6,7 +6,7 @@ Agent Runner starts processes that change code on your machine, reads repositori
 
 Your own commands and `config.toml` are trusted and executed as given.
 
-`.agent-runner/project.toml` comes with the repository, so its verification commands only run after you approve the file's exact content with `agent-runner project trust --yes`. Any change to the file withdraws the approval.
+Project configuration in Agent Runner's config directory is yours, so its commands run as given. A `.agent-runner/project.toml` inside a repository comes with the repository, so its verification commands only run after you approve the file's exact content with `agent-runner project trust --yes`. Any change to the file withdraws the approval.
 
 Everything else from a repository (source files, documents, issues, imported specifications) is treated as data. It is indexed and shown, and the repository's agent instruction files are passed to agents as the repository's instructions, not Agent Runner's. Imported requirements are stored as `proposed` and are never scheduled as work on their own.
 

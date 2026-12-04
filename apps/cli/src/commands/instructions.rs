@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use agent_runner_config::ProjectConfig;
 use serde_json::json;
 
 use crate::app::App;
@@ -56,7 +55,7 @@ pub fn upsert(existing: &str, block: &str) -> String {
 pub fn run(app: &mut App, write: bool) -> CliResult {
     let project = app.project()?;
     let root = Path::new(&project.root_path);
-    let (config, _) = ProjectConfig::load(root)?;
+    let config = app.project_config(&project)?.config;
     let verify: Vec<String> = config.verify.iter().map(|v| v.run.clone()).collect();
     let block = section(&project.slug, &verify);
     let mut targets: Vec<PathBuf> = vec![root.join("AGENTS.md")];

@@ -10,7 +10,7 @@ The next task is chosen deterministically: among tasks whose dependencies are co
 
 The prompt contains the task, its acceptance criteria, the verification commands that will be run, a few rules (stay in scope, don't weaken tests, report blockers) and a context brief built within a token budget (6,000 by default). The brief includes the project's agent instruction files, completed prerequisites, earlier failures of this task, related memories, the latest checkpoint and the task's source references. Whatever doesn't fit is left out and recorded as omitted.
 
-When the session ends, Agent Runner looks at what changed in the repository, runs the verification commands from `.agent-runner/project.toml` if you have trusted that file, and records the outcome: a checkpoint, the task's new status, session usage and events.
+When the session ends, Agent Runner looks at what changed in the repository, runs the project's verification commands (see [Project configuration](configuration.md#project-configuration)), and records the outcome: a checkpoint, the task's new status, session usage and events.
 
 ## When a task counts as done
 
@@ -28,7 +28,7 @@ An agent that reports `blocked` with a reason moves the task to `blocked` until 
 
 ## Independent review
 
-A project can have a second agent review each change before it is accepted. Add a reviewer to `.agent-runner/project.toml`:
+A project can have a second agent review each change before it is accepted. Add a reviewer to the project configuration (`agent-runner project config --edit`):
 
 ```toml
 [review]

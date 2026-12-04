@@ -40,7 +40,7 @@ agent-runner task next
 agent-runner task done PRJ-1 --verify
 ```
 
-`init` writes `.agent-runner/project.toml` with the build and test commands it detected. Those commands are what `--verify` and autonomous runs use to decide whether work is done; check them and adjust if needed.
+`init` saves the build and test commands it detected in the project's configuration, which lives in Agent Runner's config directory rather than in your repository (`agent-runner project config` shows it). Those commands are what `--verify` and autonomous runs use to decide whether work is done; check them and adjust if needed.
 
 Starting from scratch, `agent-runner new my-app --spec SPEC.md` creates the folder with a git repository, registers it and imports the spec as its backlog. `agent-runner analyze` summarizes an existing project's state and what needs attention.
 

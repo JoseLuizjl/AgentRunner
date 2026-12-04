@@ -827,7 +827,11 @@ pub const AGENT_PLAN_FENCE: &str = "agent-runner-plan";
 
 pub const BOOTSTRAP_TEMPLATE: &str = include_str!("../prompts/project_bootstrap.md");
 
-pub fn bootstrap_prompt(store: &Store, project: &Project) -> EngineResult<String> {
+pub fn bootstrap_prompt(
+    store: &Store,
+    paths: &agent_runner_config::AppPaths,
+    project: &Project,
+) -> EngineResult<String> {
     use std::fmt::Write as _;
     let mut inventory = String::new();
     let _ = writeln!(
@@ -864,8 +868,13 @@ pub fn bootstrap_prompt(store: &Store, project: &Project) -> EngineResult<String
             .collect();
         let _ = writeln!(inventory, "- Documentation: {}", listed.join(", "));
     }
-    let (config, _) =
-        agent_runner_config::ProjectConfig::load(Path::new(&project.root_path)).unwrap_or_default();
+    let config = agent_runner_config::ProjectConfig::load_for(
+        paths,
+        &project.slug,
+        Path::new(&project.root_path),
+    )
+    .map(|loaded| loaded.config)
+    .unwrap_or_default();
     if !config.verify.is_empty() {
         let commands: Vec<String> = config.verify.iter().map(|v| v.run.clone()).collect();
         let _ = writeln!(

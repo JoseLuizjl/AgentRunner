@@ -342,7 +342,10 @@ fn finish(
 
 pub fn bootstrap(app: &mut App, agent: Option<String>, apply: bool) -> CliResult {
     let project = app.project()?;
-    let prompt = spec::bootstrap_prompt(app.store()?, &project)?;
+    let prompt = {
+        let paths = app.paths.clone();
+        spec::bootstrap_prompt(app.store()?, &paths, &project)?
+    };
     let Some(provider) = agent else {
         if app.out.format == crate::output::Format::Json {
             app.out

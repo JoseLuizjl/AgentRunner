@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use agent_runner_config::ProjectConfig;
 use agent_runner_core::TaskStatus;
 use agent_runner_engine::organizer;
 use agent_runner_git::Git;
@@ -15,13 +14,10 @@ use crate::error::CliResult;
 pub fn run(app: &mut App) -> CliResult {
     let project = app.project()?;
     let root = Path::new(&project.root_path);
-    let (config, hash) = ProjectConfig::load(root)?;
-    let trusted = match &hash {
-        Some(hash) => {
-            app.store()?.trusted_config_hash(project.id)?.as_deref() == Some(hash.as_str())
-        }
-        None => false,
-    };
+    let loaded = app.project_config(&project)?;
+    let approved = app.store()?.trusted_config_hash(project.id)?;
+    let trusted = loaded.trusted(approved.as_deref());
+    let config = loaded.config;
     let git = Git::try_open(root).and_then(|git| git.status().ok());
     let documents = app.store()?.list_documents(project.id, None)?.len();
     let tasks = app
@@ -72,7 +68,7 @@ pub fn run(app: &mut App) -> CliResult {
         .count();
     let mut advice = Vec::new();
     if config.verify.is_empty() {
-        advice.push("No verification commands are configured, so completed tasks can only be agent-reported. Add [[verify]] entries to .agent-runner/project.toml.".to_string());
+        advice.push("No verification commands are configured, so completed tasks can only be agent-reported. Add [[verify]] entries with `agent-runner project config --edit`.".to_string());
     } else if !trusted {
         advice.push("The verification commands are not approved. Review them with `agent-runner project trust` and approve with --yes.".to_string());
     }

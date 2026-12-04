@@ -40,7 +40,8 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `project list [--all] \| inspect [project] [--markdown] \| refresh` | |
 | `project move <project> <new-path>` | Relocate a project reported as missing. |
 | `project set --mode --level --profile --name --description` | |
-| `project trust [--yes \| --revoke]` | Show the verification commands in `.agent-runner/project.toml`; `--yes` approves the current content. |
+| `project config [--edit]` | Show where the project's configuration is stored and what it contains; `--edit` opens it in `$VISUAL`, `$EDITOR` or Notepad. |
+| `project trust [--yes \| --revoke]` | Show the verification commands in a repository's `.agent-runner/project.toml`; `--yes` approves the current content. Configuration outside the repository needs no approval. |
 | `project remove <project> --yes` | Deletes Agent Runner's data for the project; source files are untouched. |
 | `init [path] [--level] [--force]` | Register the project and write a trusted `project.toml` with detected verification commands. |
 

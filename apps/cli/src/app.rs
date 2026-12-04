@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use agent_runner_config::{AppConfig, AppPaths, normalize_path};
+use agent_runner_config::{
+    AppConfig, AppPaths, LoadedProjectConfig, ProjectConfig, normalize_path,
+};
 use agent_runner_core::Project;
 use agent_runner_store::Store;
 
@@ -40,6 +42,14 @@ impl App {
 
     pub fn use_project(&mut self, reference: String) {
         self.project_ref = Some(reference);
+    }
+
+    pub fn project_config(&self, project: &Project) -> CliResult<LoadedProjectConfig> {
+        Ok(ProjectConfig::load_for(
+            &self.paths,
+            &project.slug,
+            std::path::Path::new(&project.root_path),
+        )?)
     }
 
     pub fn project(&mut self) -> CliResult<Project> {

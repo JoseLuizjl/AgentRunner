@@ -93,6 +93,7 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
     let embedder = agent_runner_engine::semantic::Embedder::from_config(&app.config.memory)
         .ok()
         .flatten();
+    let paths = app.paths.clone();
     let store: &mut Store = app.store()?;
     Ok(match name {
         "project_status" => {
@@ -172,7 +173,7 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
         "task_complete" => {
             let task = organizer::resolve_task(store, &project, required(args, "key")?)?;
             ensure_not_run_owned(&task)?;
-            let gates = verification::trusted_commands(store, &project)?;
+            let gates = verification::trusted_commands(store, &paths, &project)?;
             if gates.is_empty() {
                 return Err(CliError::invalid(
                     "this project has no trusted verification commands, so an agent cannot complete tasks on its own; report your result and let a human run `agent-runner task done`",

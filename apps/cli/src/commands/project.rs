@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use agent_runner_config::ProjectConfig;
+use agent_runner_config::ConfigSource;
 use agent_runner_core::{
     Component, Document, DocumentKind, Feature, OperatingMode, OrganizationLevel, Project,
     ProjectProfile, ProjectState, Task, TaskStatus,
@@ -46,12 +46,11 @@ fn details(app: &mut App, project: Project) -> CliResult<ProjectDetails> {
         *task_counts.entry(task.status.to_string()).or_insert(0) += 1;
     }
     let features = store.list_features(project.id)?;
-    let root = Path::new(&project.root_path);
-    let (_, hash) = ProjectConfig::load(root).unwrap_or_default();
-    let trusted = store.trusted_config_hash(project.id)?;
+    let approved = store.trusted_config_hash(project.id)?;
+    let loaded = app.project_config(&project)?;
     Ok(ProjectDetails {
-        config_present: hash.is_some(),
-        config_trusted: hash.is_some() && hash == trusted,
+        config_present: loaded.source != ConfigSource::Default,
+        config_trusted: loaded.trusted(approved.as_deref()),
         project,
         components,
         documents,
@@ -388,9 +387,44 @@ pub fn run(app: &mut App, command: ProjectCommand) -> CliResult {
             });
             Ok(())
         }
+        ProjectCommand::Config { edit } => {
+            let project = app.project()?;
+            let loaded = app.project_config(&project)?;
+            if edit {
+                if loaded.source == ConfigSource::Default {
+                    loaded.config.save_to(&loaded.path)?;
+                }
+                open_in_editor(&loaded.path)?;
+                return Ok(());
+            }
+            let text = std::fs::read_to_string(&loaded.path).unwrap_or_default();
+            app.out.emit(
+                &json!({ "path": loaded.path, "source": loaded.source, "config": loaded.config }),
+                |style| {
+                    let location = match loaded.source {
+                        ConfigSource::Repository => {
+                            "in the repository (commands need `agent-runner project trust`)"
+                        }
+                        ConfigSource::External => "in Agent Runner's config directory",
+                        ConfigSource::Default => "not created yet; defaults apply",
+                    };
+                    format!(
+                        "{} {}\n{}\n{}",
+                        style.bold(&loaded.path.display().to_string()),
+                        style.dim(&format!("({location})")),
+                        if text.is_empty() {
+                            style.dim("(empty)")
+                        } else {
+                            text.trim_end().to_string()
+                        },
+                        style.dim("Edit it with `agent-runner project config --edit`.")
+                    )
+                },
+            );
+            Ok(())
+        }
         ProjectCommand::Trust { yes, revoke } => {
             let project = app.project()?;
-            let root = Path::new(&project.root_path);
             if revoke {
                 app.store()?.set_trusted_config_hash(project.id, None)?;
                 app.out.emit(&json!({ "trusted": false }), |_| {
@@ -398,12 +432,21 @@ pub fn run(app: &mut App, command: ProjectCommand) -> CliResult {
                 });
                 return Ok(());
             }
-            let (config, hash) = ProjectConfig::load(root)?;
-            let Some(hash) = hash else {
-                return Err(
-                    CliError::not_found("this project has no .agent-runner/project.toml")
-                        .with_hint("create one with `agent-runner init`"),
-                );
+            let loaded = app.project_config(&project)?;
+            if loaded.source != ConfigSource::Repository {
+                app.out.emit(&json!({ "trusted": true, "changed": false, "source": loaded.source }), |_| {
+                    format!(
+                        "{} is stored outside the repository, so its commands need no approval.",
+                        loaded.path.display()
+                    )
+                });
+                return Ok(());
+            }
+            let config = loaded.config;
+            let Some(hash) = loaded.hash else {
+                return Err(CliError::not_found(
+                    "this project has no configuration file",
+                ));
             };
             let previous = app.store()?.trusted_config_hash(project.id)?;
             if previous.as_deref() == Some(hash.as_str()) {
@@ -443,7 +486,7 @@ pub fn run(app: &mut App, command: ProjectCommand) -> CliResult {
 Review {} and run `agent-runner project trust --yes` to approve this exact content.",
                             project.slug,
                             list_commands(style),
-                            root.join(".agent-runner").join("project.toml").display()
+                            loaded.path.display()
                         )
                     },
                 );
@@ -483,4 +526,29 @@ Review {} and run `agent-runner project trust --yes` to approve this exact conte
             Ok(())
         }
     }
+}
+
+fn open_in_editor(path: &Path) -> CliResult {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(windows) {
+                "notepad".into()
+            } else {
+                "vi".into()
+            }
+        });
+    let mut parts = editor.split_whitespace();
+    let program = parts.next().unwrap_or("vi");
+    let status = std::process::Command::new(program)
+        .args(parts)
+        .arg(path)
+        .status()
+        .map_err(|error| CliError::failure(format!("could not start {program}: {error}")))?;
+    if !status.success() {
+        return Err(CliError::failure(format!("{program} exited with {status}")));
+    }
+    Ok(())
 }

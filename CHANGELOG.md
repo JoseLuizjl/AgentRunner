@@ -11,6 +11,8 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 - Build and test gates are skipped when a session changed only documentation. Prompts no longer tell the agent to run every gate itself; Agent Runner runs them after the session.
 - Blocked tasks record a blocker kind. Blockers caused by the agent's own environment are checked by running verification outside the agent, blocked sessions that changed files count as progress, and a run stops after two tasks in a row hit the same environment blocker.
 
+- Project configuration is stored in Agent Runner's config directory (`projects/<slug>.toml`) instead of `.agent-runner/project.toml` in the repository. An existing repository file is still used and still needs approval; `init --in-repo` creates one. New `project config [--edit]` command.
+
 ### Added
 
 - Project registry: workspaces, marker-based project discovery, nested repository and worktree grouping, documentation and agent instruction indexing.

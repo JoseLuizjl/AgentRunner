@@ -49,13 +49,13 @@ pub fn run(
         )));
     }
     std::fs::write(path.join("README.md"), format!("# {display_name}\n"))?;
-    init::run(app, path.clone(), name, level, false)?;
+    init::run(app, path.clone(), name, level, false, false)?;
     if let Some(spec) = spec {
         app.use_project(std::fs::canonicalize(&path)?.to_string_lossy().to_string());
         plan::run(app, Some(spec), None, None, true)?;
     }
     app.out.progress(&format!(
-        "Created {}. Next: add verification commands to .agent-runner/project.toml once the project builds, then `agent-runner start`.",
+        "Created {}. Next: add verification commands with `agent-runner project config --edit` once the project builds, then `agent-runner start`.",
         path.display()
     ));
     Ok(())
