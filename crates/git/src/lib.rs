@@ -241,6 +241,10 @@ impl Git {
             .collect())
     }
 
+    pub fn create_tag(&self, name: &str, message: &str) -> GitResult<()> {
+        self.raw(&["tag", "-a", name, "-m", message]).map(|_| ())
+    }
+
     pub fn tags(&self, limit: usize) -> GitResult<Vec<String>> {
         let text = self.raw(&["tag", "--sort=-creatordate"])?;
         Ok(text.lines().take(limit).map(str::to_string).collect())

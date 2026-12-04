@@ -15,6 +15,8 @@ pub enum Mode {
     Review,
     Audit,
     Research,
+    Simulate,
+    Maintain,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -52,6 +54,8 @@ impl Mode {
             Mode::Review => "review",
             Mode::Audit => "audit",
             Mode::Research => "research",
+            Mode::Simulate => "simulate",
+            Mode::Maintain => "maintain",
         }
     }
 
@@ -64,12 +68,16 @@ impl Mode {
             Mode::Polish => TaskKind::Polish,
             Mode::Refactor => TaskKind::Refactor,
             Mode::Test => TaskKind::Test,
-            Mode::Review | Mode::Audit | Mode::Research => TaskKind::Research,
+            Mode::Review | Mode::Audit | Mode::Research | Mode::Simulate => TaskKind::Research,
+            Mode::Maintain => TaskKind::Chore,
         }
     }
 
     pub fn changes_code(self) -> bool {
-        !matches!(self, Mode::Review | Mode::Audit | Mode::Research)
+        !matches!(
+            self,
+            Mode::Review | Mode::Audit | Mode::Research | Mode::Simulate
+        )
     }
 
     pub fn instructions(self, design: Option<DesignMode>) -> String {
@@ -118,6 +126,12 @@ impl Mode {
             Mode::Research => {
                 "Research the question using the repository and primary sources. Do not change code; report conclusions with sources and propose follow-up tasks."
             }
+            Mode::Simulate => {
+                "Act as the persona described below and use the product the way that person would, through its real interface (run the CLI, open the app or call the API) on a realistic scenario. Do not change code. Note where you get stuck, confused or blocked, what fails, and what works well. Report each problem with the exact steps, what you expected and what happened, and propose a follow-up task for each one in follow_up."
+            }
+            Mode::Maintain => {
+                "Do a maintenance pass on the requested area: outdated or vulnerable dependencies, deprecation warnings, flaky or slow tests, broken links and stale documentation. Make only small, safe fixes that the verification commands cover, keep behavior unchanged, and propose anything larger as follow-up tasks instead of doing it."
+            }
         };
         text.to_string()
     }
@@ -135,6 +149,8 @@ impl Mode {
             Mode::Review,
             Mode::Audit,
             Mode::Research,
+            Mode::Simulate,
+            Mode::Maintain,
         ]
     }
 }
@@ -154,5 +170,12 @@ mod tests {
                 .contains("Do not change code")
         );
         assert_eq!(DesignMode::parse("VALIDATE"), Some(DesignMode::Validate));
+        assert!(!Mode::Simulate.changes_code());
+        assert!(Mode::Maintain.changes_code());
+        assert!(
+            Mode::all()
+                .iter()
+                .all(|mode| !mode.instructions(None).is_empty())
+        );
     }
 }

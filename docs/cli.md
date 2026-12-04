@@ -20,6 +20,16 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `data paths \| backup [--output] \| check` | Locations, consistent backup, integrity check. |
 | `completions <shell>` | Shell completion script. |
 
+## Getting started
+
+| Command | |
+|---|---|
+| `setup [--provider NAME] [--integration claude\|codex] [--daemon] [--yes]` | Check the environment, set the default agent, install integrations and start the daemon at login. Shows the plan unless `--yes`. |
+| `new <path> [--name] [--spec FILE] [--level]` | Create a project folder with a git repository, register it and optionally import a specification as its backlog. |
+| `scan` | Rescan registered workspaces and refresh every project's documents and components. |
+| `analyze` | Summarize the project: repository state, verification, backlog health, recent runs, usage, and what needs attention. |
+| `instructions [--write]` | Show, or write into AGENTS.md (and CLAUDE.md if present), a marked section telling agents how to work with Agent Runner here. Only the marked section is replaced. |
+
 ## Projects
 
 | Command | |
@@ -61,6 +71,10 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `start [--provider] [-t KEY] [--milestone] [--label] [--max-iterations] [--max-tasks] [--max-minutes] [--session-timeout] [--fallback] [--detach \| --queue] [--no-wait] [--isolate] [--parallel N]` | Start a run. `--isolate` works in an Agent Runner worktree and merges verified tasks into `agent-runner/integration`; `--parallel N` starts N such runs in the background. |
 | `build \| fix \| improve \| polish \| refactor \| optimize \| test \| review \| audit \| research "<request>"` | One task plus a scoped run. `--no-run` only creates the task. |
 | `design "<request>" --mode audit\|redesign\|implement\|validate` | |
+| `simulate "<scenario>" [--persona TEXT]` | An agent uses the product as the persona would, without changing code, and reports problems as proposed follow-ups. |
+| `maintain "<area>"` | Small, verified maintenance fixes; anything larger becomes a proposal. |
+| `workflow list \| show <name> \| run <name> "<request>"` | Built-in workflows and custom ones from `[[workflow]]` in `project.toml`. |
+| `release [VERSION] [--since REF] [--output FILE] [--tag --yes]` | Draft release notes from completed tasks and commits since the last tag. `--tag --yes` creates a local annotated tag; nothing is pushed. |
 | `status [--all] [--compact]` | Runs, current task, wait state, heartbeat. |
 | `stop [run] \| pause [run] \| resume [run] [--detach]` | |
 | `run list [--all] \| show <id>` | |
