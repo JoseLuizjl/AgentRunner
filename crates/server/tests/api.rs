@@ -728,3 +728,108 @@ async fn instructions_show_what_the_provider_reads_itself() {
         "{pointer}"
     );
 }
+
+#[tokio::test]
+async fn projects_and_milestones_are_managed_like_the_cli() {
+    let (dir, state) = setup();
+    let app = router(state);
+    let send = |method: Method, uri: &str, body: serde_json::Value| {
+        app.clone().oneshot(change(method, uri, body, None))
+    };
+
+    let elsewhere = dir.path().join("shop");
+    std::fs::create_dir_all(&elsewhere).expect("mkdir");
+    std::fs::write(elsewhere.join("README.md"), "# Shop").expect("write");
+    let before: Vec<_> = std::fs::read_dir(&elsewhere).expect("dir").collect();
+    let registered = send(
+        Method::POST,
+        "/api/v1/projects",
+        serde_json::json!({ "path": elsewhere.to_string_lossy(), "name": "Shop" }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(registered.status(), StatusCode::OK);
+    let registered = json(registered).await;
+    assert_eq!(registered["project"]["name"], "Shop");
+    assert_eq!(registered["created"], true);
+    let after: Vec<_> = std::fs::read_dir(&elsewhere).expect("dir").collect();
+    assert_eq!(
+        before.len(),
+        after.len(),
+        "registration writes nothing into the project"
+    );
+    for (body, status) in [
+        (
+            serde_json::json!({ "path": "relative/path" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            serde_json::json!({ "path": dir.path().join("missing").to_string_lossy() }),
+            StatusCode::NOT_FOUND,
+        ),
+    ] {
+        let response = send(Method::POST, "/api/v1/projects", body.clone())
+            .await
+            .expect("call");
+        assert_eq!(response.status(), status, "{body}");
+    }
+
+    let renamed = send(
+        Method::PATCH,
+        "/api/v1/projects/demo",
+        serde_json::json!({ "name": "Demo store", "description": "Checkout and pricing" }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(renamed.status(), StatusCode::OK);
+    assert_eq!(json(renamed).await["project"]["name"], "Demo store");
+    let blank = send(
+        Method::PATCH,
+        "/api/v1/projects/demo",
+        serde_json::json!({ "name": " " }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(blank.status(), StatusCode::BAD_REQUEST);
+
+    let created = send(
+        Method::POST,
+        "/api/v1/projects/demo/milestones",
+        serde_json::json!({ "title": "Pricing", "key": "p1" }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(created.status(), StatusCode::OK);
+    assert_eq!(json(created).await["milestone"]["key"], "P1");
+    for (body, status) in [
+        (
+            serde_json::json!({ "title": "Again", "key": "P1" }),
+            StatusCode::CONFLICT,
+        ),
+        (
+            serde_json::json!({ "title": "Bad", "key": "P 2" }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (serde_json::json!({ "title": " " }), StatusCode::BAD_REQUEST),
+    ] {
+        let response = send(
+            Method::POST,
+            "/api/v1/projects/demo/milestones",
+            body.clone(),
+        )
+        .await
+        .expect("call");
+        assert_eq!(response.status(), status, "{body}");
+    }
+    let edited = send(
+        Method::PATCH,
+        "/api/v1/projects/demo/milestones/p1",
+        serde_json::json!({ "title": "Pricing and tax", "description": "" }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(edited.status(), StatusCode::OK);
+    let edited = json(edited).await;
+    assert_eq!(edited["milestone"]["title"], "Pricing and tax");
+    assert!(edited["milestone"]["description"].is_null());
+}
