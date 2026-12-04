@@ -37,11 +37,95 @@ interface KnowledgeResponse {
   prompts: PromptEntry[];
 }
 
+type Loading = "at_start" | "in_directory" | "not_loaded" | "undocumented";
+
+interface InstructionEntry {
+  path: string;
+  size_bytes: number;
+  loading: Loading;
+  reason: string;
+  same_as: string | null;
+  pointed_to: boolean;
+}
+
+interface InstructionsResponse {
+  provider: string;
+  providers: string[];
+  report: { provider: string; context: "minimal" | "standard"; files: InstructionEntry[]; user_files: string[]; prompt_pointer: string | null };
+}
+
+export function loadingLabel(loading: Loading): string {
+  switch (loading) {
+    case "at_start":
+      return "Read at start";
+    case "in_directory":
+      return "Read in its directory";
+    case "not_loaded":
+      return "Not read";
+    case "undocumented":
+      return "Undocumented";
+  }
+}
+
+export function pointerSummary(report: InstructionsResponse["report"]): string {
+  if (report.prompt_pointer) return report.prompt_pointer;
+  if (report.context === "minimal") return "Nothing: the context level is minimal.";
+  if (report.files.length === 0) return "Nothing: the project has no instruction files.";
+  return "Nothing: the agent reads every instruction file that applies on its own.";
+}
+
+function InstructionsSection({ slug }: { slug: string }) {
+  const [provider, setProvider] = useState<string | null>(null);
+  const path = `/projects/${encodeURIComponent(slug)}/instructions${provider ? `?provider=${encodeURIComponent(provider)}` : ""}`;
+  const { data, error } = useApi<InstructionsResponse>(path);
+  if (error) return <Failure error={error} />;
+  if (!data) return <Loading />;
+  const { report } = data;
+  return (
+    <Section
+      title="Agent instructions"
+      count={report.files.length}
+      action={
+        <label className="select">
+          <span>As seen by</span>
+          <select value={data.provider} onChange={(event) => setProvider(event.target.value)}>
+            {data.providers.map((name) => (
+              <option key={name} value={name}>
+                {titleCase(name)}
+              </option>
+            ))}
+          </select>
+        </label>
+      }
+    >
+      <ul className="rows">
+        {report.files.map((file) => (
+          <li key={file.path}>
+            <a className="row tall clickable" href={href({ view: "project", slug, tab: "knowledge", item: file.path })}>
+              <span className="main">
+                <span className="title mono">{file.path}</span>
+                <span className="sub">
+                  {file.reason}
+                  {file.same_as ? `. Same content as ${file.same_as}.` : ""}
+                </span>
+              </span>
+              <span className={`side ${file.loading === "at_start" || file.loading === "in_directory" ? "tone-accent" : ""}`}>{loadingLabel(file.loading)}</span>
+            </a>
+          </li>
+        ))}
+      </ul>
+      {report.files.length === 0 ? <p className="note">No AGENTS.md, CLAUDE.md or other agent instruction files in this project.</p> : null}
+      {report.user_files.length > 0 ? <p className="note">Also read in every project: {report.user_files.join(", ")}</p> : null}
+      <p className="note">Agent Runner adds to task prompts: {pointerSummary(report)}</p>
+    </Section>
+  );
+}
+
 interface SearchResponse {
   results: { reference: string; kind: string; title: string; snippet: string }[];
 }
 
-type Tab = "all" | "documents" | "memory" | "prompts";
+type Tab = "all" | "documents" | "instructions" | "memory" | "prompts";
 
 function DocumentRow({ slug, document }: { slug: string; document: DocumentEntry }) {
   return (
@@ -123,12 +207,13 @@ export function KnowledgeView({ slug, item }: { slug: string; item?: string }) {
         </Section>
       ) : (
         <>
-          <Tabs<Tab> value={tab} onChange={setTab} options={[{ value: "all", label: "All" }, { value: "documents", label: "Documents" }, { value: "memory", label: "Memory" }, { value: "prompts", label: "Prompts" }]} />
+          <Tabs<Tab> value={tab} onChange={setTab} options={[{ value: "all", label: "All" }, { value: "documents", label: "Documents" }, { value: "instructions", label: "Instructions" }, { value: "memory", label: "Memory" }, { value: "prompts", label: "Prompts" }]} />
           {(tab === "all" || tab === "documents") && data.start_here.length > 0 ? (
             <Section title="Start here">
               <ul className="rows">{data.start_here.map((document) => <DocumentRow key={document.path} slug={slug} document={document} />)}</ul>
             </Section>
           ) : null}
+          {tab === "all" || tab === "instructions" ? <InstructionsSection slug={slug} /> : null}
           {(tab === "all" || tab === "memory") && data.memories.length > 0 ? (
             <Section title="Memory" count={data.memories.length}>
               <ul className="rows">

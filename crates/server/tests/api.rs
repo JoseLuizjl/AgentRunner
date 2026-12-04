@@ -431,3 +431,50 @@ async fn dashboard_changes_follow_the_same_rules_as_the_cli() {
         .expect("call");
     assert_eq!(again.status(), StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn instructions_show_what_the_provider_reads_itself() {
+    let (_dir, state) = setup();
+    {
+        let mut store = Store::open(&state.database).expect("store");
+        let project = store.find_project("demo").expect("project");
+        let root = std::path::PathBuf::from(&project.root_path);
+        std::fs::create_dir_all(root.join("web")).expect("mkdir");
+        std::fs::write(root.join("AGENTS.md"), "Run the tests.").expect("write");
+        std::fs::write(root.join("web/AGENTS.md"), "Run the tests.").expect("write");
+        std::fs::write(root.join("CLAUDE.md"), "Claude only.").expect("write");
+        agent_runner_engine::registry::refresh_project(&mut store, &project).expect("refresh");
+    }
+    let app = router(state);
+    let host = format!("localhost:{PORT}");
+    let body = json(
+        app.oneshot(request(
+            Method::GET,
+            "/api/v1/projects/demo/instructions?provider=antigravity",
+            &host,
+            Some(TOKEN),
+        ))
+        .await
+        .expect("call"),
+    )
+    .await;
+    assert_eq!(body["provider"], "antigravity", "{body}");
+    assert!(body["providers"].as_array().expect("providers").len() >= 3);
+    let files = body["report"]["files"].as_array().expect("files");
+    let state_of = |path: &str| {
+        files
+            .iter()
+            .find(|file| file["path"] == path)
+            .unwrap_or_else(|| panic!("{path} in {body}"))
+    };
+    assert_eq!(state_of("AGENTS.md")["loading"], "at_start");
+    assert_eq!(state_of("CLAUDE.md")["loading"], "not_loaded");
+    let nested = state_of("web/AGENTS.md");
+    assert_eq!(nested["loading"], "undocumented");
+    assert_eq!(nested["same_as"], "AGENTS.md");
+    let pointer = body["report"]["prompt_pointer"].as_str().expect("pointer");
+    assert!(
+        pointer.contains("CLAUDE.md") && !pointer.contains("web/AGENTS.md"),
+        "{pointer}"
+    );
+}
