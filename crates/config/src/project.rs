@@ -16,12 +16,25 @@ pub struct ProjectConfig {
     pub verify: Vec<VerificationCommand>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewConfig>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub workflow: Vec<CustomWorkflow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewConfig {
     pub provider: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomWorkflow {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    pub instructions: String,
+    #[serde(default = "default_true")]
+    pub changes_code: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

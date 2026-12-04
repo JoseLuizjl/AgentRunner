@@ -83,7 +83,19 @@ Each worktree is kept between tasks, so ignored build directories survive and bu
 
 ## Single requests
 
-`build`, `fix`, `improve`, `polish`, `refactor`, `optimize`, `test`, `review`, `audit`, `research` and `design --mode audit|redesign|implement|validate` create one task with instructions for that kind of work and run it straight away. Pass `--no-run` to only create the task. These commands don't create milestones or features. `review`, `audit`, `research` and the audit and validate design modes tell the agent not to change code.
+`build`, `fix`, `improve`, `polish`, `refactor`, `optimize`, `test`, `review`, `audit`, `research`, `simulate`, `maintain` and `design --mode audit|redesign|implement|validate` create one task with instructions for that kind of work and run it straight away. Pass `--no-run` to only create the task. These commands don't create milestones or features. `review`, `audit`, `research`, `simulate` and the audit and validate design modes tell the agent not to change code; this is an instruction to the agent, not a sandbox.
+
+`simulate` is synthetic user testing: the agent takes on a persona (`--persona "a first-time user on a phone"`), uses the product through its real interface, and reports where it got stuck or something failed, with follow-up proposals for each problem.
+
+Projects can define their own workflows in `project.toml` and run them with `agent-runner workflow run <name> "<request>"`:
+
+```toml
+[[workflow]]
+name = "migration"
+description = "Database schema changes"
+instructions = "Write a forward-only migration and test it against a copy of the data."
+changes_code = true
+```
 
 ## What is recorded
 

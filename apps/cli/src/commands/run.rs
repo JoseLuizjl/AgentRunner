@@ -365,8 +365,14 @@ Verified tasks are merged into {}; follow them with `agent-runner status`.",
     launch(app, &project, request, &args.execution, None)
 }
 
+pub struct RequestKind {
+    pub name: String,
+    pub kind: agent_runner_core::TaskKind,
+    pub changes_code: bool,
+    pub instructions: String,
+}
+
 pub fn mode(app: &mut App, mode: Mode, args: ModeArgs, design: Option<String>) -> CliResult {
-    let project = app.project()?;
     let design_mode = match design.as_deref() {
         Some(value) => Some(DesignMode::parse(value).ok_or_else(|| {
             CliError::invalid(format!(
@@ -375,12 +381,26 @@ pub fn mode(app: &mut App, mode: Mode, args: ModeArgs, design: Option<String>) -
         })?),
         None => None,
     };
+    single_request(
+        app,
+        RequestKind {
+            name: mode.name().to_string(),
+            kind: mode.task_kind(),
+            changes_code: mode.changes_code(),
+            instructions: mode.instructions(design_mode),
+        },
+        args,
+    )
+}
+
+pub fn single_request(app: &mut App, request_kind: RequestKind, args: ModeArgs) -> CliResult {
+    let project = app.project()?;
     let mut task = NewTask::titled(args.request.trim());
-    task.kind = mode.task_kind();
+    task.kind = request_kind.kind;
     task.priority = args.priority.parse::<Priority>()?;
-    task.labels = vec![mode.name().to_string()];
+    task.labels = vec![request_kind.name.clone()];
     task.acceptance_criteria = args.acceptance.clone();
-    if !mode.changes_code() {
+    if !request_kind.changes_code {
         task.acceptance_criteria.push(
             "Findings are reported with evidence and follow-up proposals; no code is changed"
                 .into(),
@@ -416,7 +436,7 @@ pub fn mode(app: &mut App, mode: Mode, args: ModeArgs, design: Option<String>) -
             ..RunScope::default()
         },
         budget,
-        workflow: mode.name().into(),
+        workflow: request_kind.name.clone(),
         allow_provider_fallback: app.config.runs.allow_provider_fallback,
     };
     app.out
@@ -426,7 +446,7 @@ pub fn mode(app: &mut App, mode: Mode, args: ModeArgs, design: Option<String>) -
         &project,
         request,
         &args.execution,
-        Some(mode.instructions(design_mode)),
+        Some(request_kind.instructions),
     )
 }
 
