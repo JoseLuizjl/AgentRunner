@@ -35,6 +35,7 @@ pub struct NewSession {
     pub attempt: u32,
     pub log_path: Option<String>,
     pub native_session_id: Option<String>,
+    pub start_tree: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -46,6 +47,7 @@ pub struct SessionOutcome {
     pub usage: Usage,
     pub files_changed: Vec<String>,
     pub summary: Option<String>,
+    pub end_tree: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -144,6 +146,8 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<Session> {
         log_path: row.get("log_path")?,
         files_changed: json(row, "files_changed")?,
         summary: row.get("summary")?,
+        start_tree: row.get("start_tree")?,
+        end_tree: row.get("end_tree")?,
     })
 }
 
@@ -426,8 +430,8 @@ impl Store {
     pub fn create_session(&mut self, session: &NewSession) -> StoreResult<Session> {
         let id = uuid::Uuid::new_v4().to_string();
         self.conn().execute(
-            "INSERT INTO sessions (id, project_id, run_id, task_id, provider, model, origin, objective, status, attempt, started_at, log_path, native_session_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, ?10, ?11, ?12)",
-            params![id, session.project_id, session.run_id, session.task_id, session.provider, session.model, session.origin.as_str(), session.objective, session.attempt, now_text(), session.log_path, session.native_session_id],
+            "INSERT INTO sessions (id, project_id, run_id, task_id, provider, model, origin, objective, status, attempt, started_at, log_path, native_session_id, start_tree) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, ?10, ?11, ?12, ?13)",
+            params![id, session.project_id, session.run_id, session.task_id, session.provider, session.model, session.origin.as_str(), session.objective, session.attempt, now_text(), session.log_path, session.native_session_id, session.start_tree],
         )?;
         self.session(&id)
     }
@@ -481,7 +485,7 @@ impl Store {
         self.conn().execute(
             "UPDATE sessions SET status = COALESCE(?2, status), exit_reason = COALESCE(?3, exit_reason), native_session_id = COALESCE(?4, native_session_id), model = COALESCE(?5, model),
                 input_tokens = COALESCE(?6, input_tokens), output_tokens = COALESCE(?7, output_tokens), cache_read_tokens = COALESCE(?8, cache_read_tokens), cache_write_tokens = COALESCE(?9, cache_write_tokens),
-                cost_usd = COALESCE(?10, cost_usd), usage_source = CASE WHEN ?11 = 'unavailable' THEN usage_source ELSE ?11 END, files_changed = ?12, summary = COALESCE(?13, summary),
+                cost_usd = COALESCE(?10, cost_usd), usage_source = CASE WHEN ?11 = 'unavailable' THEN usage_source ELSE ?11 END, files_changed = ?12, summary = COALESCE(?13, summary), end_tree = COALESCE(?15, end_tree),
                 ended_at = CASE WHEN COALESCE(?2, status) = 'running' THEN ended_at ELSE ?14 END
              WHERE id = ?1",
             params![
@@ -498,7 +502,8 @@ impl Store {
                 usage.source.as_str(),
                 to_json(&outcome.files_changed),
                 outcome.summary,
-                now_text()
+                now_text(),
+                outcome.end_tree
             ],
         )?;
         self.session(id)
@@ -862,6 +867,7 @@ mod tests {
                 attempt: 1,
                 log_path: None,
                 native_session_id: None,
+                start_tree: None,
             })
             .expect("session");
         let finished = store

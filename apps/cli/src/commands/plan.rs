@@ -183,6 +183,7 @@ fn planning_session(
         attempt: 1,
         log_path: Some(log_path),
         native_session_id: None,
+        start_tree: None,
     })?;
     app.out.progress(&format!(
         "Asking {} to plan from {label} (read-only)…",
@@ -223,6 +224,7 @@ fn planning_session(
             usage: outcome.usage.clone(),
             files_changed: Vec::new(),
             summary: Some("planning session".into()),
+            end_tree: None,
         },
     )?;
     if let Some(failure) = outcome.failure {

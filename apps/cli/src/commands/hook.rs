@@ -143,6 +143,7 @@ fn handle_claude(app: &mut App, input: &Value) -> CliResult<Option<String>> {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     native_session_id: Some(native_id.to_string()),
+                    start_tree: None,
                 })?;
                 store.add_event(&NewEvent {
                     project_id: Some(project.id),
@@ -202,6 +203,7 @@ fn handle_claude(app: &mut App, input: &Value) -> CliResult<Option<String>> {
                     usage: transcript.usage.clone(),
                     files_changed: transcript.files.clone(),
                     summary: None,
+                    end_tree: None,
                 },
             )?;
             if ending {
