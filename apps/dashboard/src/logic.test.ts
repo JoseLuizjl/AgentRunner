@@ -5,7 +5,8 @@ import { compactNumber, projectsSentence, relative } from "./format";
 import { href, parseRoute } from "./hooks";
 import { parseBlocks, safeHref } from "./markdown";
 import { eventState, phaseName, verificationLabel } from "./views/Overview";
-import { groupOf, matches } from "./views/Tasks";
+import { taskDetail } from "./views/Roadmap";
+import { cardDetail, groupOf, matches, sortTasks } from "./views/Tasks";
 
 const task = (overrides: Partial<TaskRow>): TaskRow => ({
   key: "AR-1",
@@ -66,6 +67,22 @@ describe("tasks", () => {
     expect(matches(row, "label:back")).toBe(true);
     expect(matches(row, "status:blocked")).toBe(false);
     expect(matches(row, "priority:me parser")).toBe(true);
+    expect(matches(task({ milestone: { key: "m1", title: "Phase 0 — Audit" } }), "phase:audit")).toBe(true);
+    expect(matches(row, "milestone:audit")).toBe(false);
+  });
+
+  it("sorts by priority, then by key number rather than text", () => {
+    const rows = [task({ key: "HEL-10", priority: "low" }), task({ key: "HEL-9", priority: "low" }), task({ key: "HEL-2", priority: "critical" })];
+    expect(sortTasks(rows, "priority").map((t) => t.key)).toEqual(["HEL-2", "HEL-9", "HEL-10"]);
+    expect(sortTasks(rows, "key").map((t) => t.key)).toEqual(["HEL-2", "HEL-9", "HEL-10"]);
+  });
+
+  it("puts blocker details under the title instead of beside it", () => {
+    expect(taskDetail(task({ status: "blocked", blocked_reason: "gh is not authenticated" }))).toBe("Blocked · gh is not authenticated");
+    expect(taskDetail(task({ readiness: "waiting_on_dependencies", depends_on: ["HEL-1"] }))).toBe("Waiting for HEL-1");
+    expect(taskDetail(task({}))).toBe("Ready");
+    expect(cardDetail(task({ status: "blocked", blocks: 2, blocked_reason: "No network" }))).toBe("No network");
+    expect(cardDetail(task({ priority: "high" }))).toBe("Ready");
   });
 });
 

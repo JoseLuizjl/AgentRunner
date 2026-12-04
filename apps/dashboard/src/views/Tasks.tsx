@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 
 import type { TaskRow } from "../api";
 import { CliAction, CliCommand, Failure, Loading, PageHead, Section, Tabs } from "../components";
@@ -7,6 +8,25 @@ import { href, useApi } from "../hooks";
 import { Icons, ProviderBadge, StatusIcon } from "../icons";
 
 type Group = "blocked" | "progress" | "todo" | "done";
+export type SortOrder = "priority" | "updated" | "key";
+
+const LANE_LIMIT = 40;
+const PRIORITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+
+function keyNumber(key: string): number {
+  const match = /(\d+)$/.exec(key);
+  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+}
+
+export function sortTasks(tasks: TaskRow[], order: SortOrder): TaskRow[] {
+  const byKey = (a: TaskRow, b: TaskRow) => keyNumber(a.key) - keyNumber(b.key) || a.key.localeCompare(b.key);
+  const compare: Record<SortOrder, (a: TaskRow, b: TaskRow) => number> = {
+    priority: (a, b) => (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) || byKey(a, b),
+    updated: (a, b) => b.updated_at.localeCompare(a.updated_at) || byKey(a, b),
+    key: byKey,
+  };
+  return [...tasks].sort(compare[order]);
+}
 
 export function groupOf(task: TaskRow): Group {
   if (task.status === "blocked" || task.status === "failed" || task.readiness === "blocked_by_dependency") return "blocked";
@@ -29,6 +49,9 @@ export function matches(task: TaskRow, filter: string): boolean {
         return task.priority.startsWith(value);
       case "agent":
         return (task.session?.provider ?? "").includes(value);
+      case "milestone":
+      case "phase":
+        return `${task.milestone?.key ?? ""} ${task.milestone?.title ?? ""}`.toLowerCase().includes(value);
       default:
         return `${task.key} ${task.title} ${task.labels.join(" ")}`.toLowerCase().includes(value);
     }
@@ -46,6 +69,13 @@ function meta(task: TaskRow): string {
   return priorityLabel(task.priority);
 }
 
+/** Board cards show priority separately, so the detail line explains the state instead. */
+export function cardDetail(task: TaskRow): string {
+  if (task.status === "blocked") return task.blocked_reason ?? "Blocked";
+  if (task.status === "pending" && task.readiness === "ready") return "Ready";
+  return meta(task);
+}
+
 function TaskLine({ slug, task }: { slug: string; task: TaskRow }) {
   const state = groupOf(task) === "blocked" ? "blocked" : groupOf(task) === "progress" ? "running" : task.status;
   return (
@@ -61,29 +91,103 @@ function TaskLine({ slug, task }: { slug: string; task: TaskRow }) {
   );
 }
 
+function TaskCard({ slug, task }: { slug: string; task: TaskRow }) {
+  const tags = [task.milestone?.title, ...task.labels].filter(Boolean).join(" · ");
+  return (
+    <li>
+      <a className="card" href={href({ view: "project", slug, tab: "tasks", item: task.key })}>
+        <span className="card-top">
+          <span className="key">{task.key}</span>
+          {task.session ? <ProviderBadge provider={task.session.provider} /> : null}
+          <span className={`priority ${task.priority}`}>{priorityLabel(task.priority)}</span>
+        </span>
+        <span className="card-title" title={task.title}>
+          {task.title}
+        </span>
+        <span className={groupOf(task) === "blocked" ? "card-meta tone-blocked" : "card-meta"} title={cardDetail(task)}>
+          {cardDetail(task)}
+        </span>
+        {tags ? <span className="card-tags">{tags}</span> : null}
+      </a>
+    </li>
+  );
+}
+
+const LANES: { group: Group; title: string; empty: string }[] = [
+  { group: "todo", title: "To do", empty: "Nothing waiting." },
+  { group: "progress", title: "In progress", empty: "No agent is working." },
+  { group: "blocked", title: "Blocked", empty: "Nothing blocked." },
+  { group: "done", title: "Done", empty: "Nothing finished yet." },
+];
+
+function Board({ slug, groups }: { slug: string; groups: Record<Group, TaskRow[]> }) {
+  const [open, setOpen] = useState<Partial<Record<Group, boolean>>>({});
+  return (
+    <div className="board-scroll">
+      <div className="board">
+        {LANES.map(({ group, title, empty }) => {
+          const tasks = groups[group];
+          const shown = open[group] ? tasks : tasks.slice(0, LANE_LIMIT);
+          return (
+            <section className="lane" key={group} aria-label={`${title}, ${plural(tasks.length, "task")}`}>
+              <header className="lane-head">
+                <h3>{title}</h3>
+                <span className="count">{tasks.length}</span>
+              </header>
+              {tasks.length === 0 ? <p className="lane-empty">{empty}</p> : <ul className="cards">{shown.map((task) => <TaskCard key={task.key} slug={slug} task={task} />)}</ul>}
+              {shown.length < tasks.length ? (
+                <button type="button" className="disclosure lane-more" onClick={() => setOpen({ ...open, [group]: true })}>
+                  Show {tasks.length - shown.length} more
+                </button>
+              ) : null}
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Toolbar({ children }: { children: ReactNode }) {
+  return <div className="toolbar">{children}</div>;
+}
+
 export function TasksView({ slug, item }: { slug: string; item?: string }) {
   const { data, error, loading } = useApi<{ tasks: TaskRow[] }>(`/projects/${encodeURIComponent(slug)}/tasks`);
   const [mode, setMode] = useState<"list" | "board">("list");
   const [filter, setFilter] = useState("");
+  const [order, setOrder] = useState<SortOrder>("priority");
   const [expanded, setExpanded] = useState(false);
   if (item) return <TaskDetail slug={slug} taskKey={item} />;
   if (error) return <Failure error={error} />;
   if (loading && !data) return <Loading />;
-  const tasks = (data?.tasks ?? []).filter((task) => matches(task, filter));
+  const tasks = sortTasks((data?.tasks ?? []).filter((task) => matches(task, filter)), order);
   const groups: Record<Group, TaskRow[]> = { blocked: [], progress: [], todo: [], done: [] };
   tasks.forEach((task) => groups[groupOf(task)].push(task));
+  groups.done.sort((a, b) => (b.completed_at ?? b.updated_at).localeCompare(a.completed_at ?? a.updated_at));
   const all = data?.tasks ?? [];
   const count = (group: Group) => all.filter((task) => groupOf(task) === group).length;
   const lede = `${count("blocked")} blocked, ${count("progress")} in progress, ${count("todo")} to do.`;
   const visibleTodo = expanded ? groups.todo : groups.todo.slice(0, 8);
   return (
-    <div className="page">
+    <div className={mode === "board" ? "page board-page" : "page"}>
       <PageHead title="Tasks" lede={lede} action={<CliAction label="New task" command={`agent-runner -p ${slug} task add "<title>" -a "<acceptance criterion>"`} explanation="Create tasks from the terminal. Dependencies, priorities and acceptance criteria are options of the same command." />} />
       <Tabs value={mode} onChange={setMode} options={[{ value: "list", label: "List" }, { value: "board", label: "Board" }]} />
-      <label className="input">
-        <Icons.search />
-        <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search or filter, for example “status:blocked”" aria-label="Filter tasks" />
-      </label>
+      <Toolbar>
+        <label className="input">
+          <Icons.search />
+          <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search or filter, for example “status:blocked”" aria-label="Filter tasks" />
+        </label>
+        <label className="select">
+          <span>Sort</span>
+          <select value={order} onChange={(event) => setOrder(event.target.value as SortOrder)}>
+            <option value="priority">Priority</option>
+            <option value="updated">Recently updated</option>
+            <option value="key">Key</option>
+          </select>
+        </label>
+        {filter && tasks.length !== all.length ? <span className="more">{plural(tasks.length, "match", "matches")}</span> : null}
+      </Toolbar>
       {all.length === 0 ? (
         <div className="empty">
           <h2>No tasks yet</h2>
@@ -114,22 +218,7 @@ export function TasksView({ slug, item }: { slug: string; item?: string }) {
           ) : null}
         </>
       ) : (
-        <div className="board">
-          {(["todo", "progress", "blocked", "done"] as const).map((group) => (
-            <div className="lane" key={group}>
-              <h3>
-                {{ todo: "To do", progress: "In progress", blocked: "Blocked", done: "Done" }[group]} · {groups[group].length}
-              </h3>
-              {groups[group].slice(0, 50).map((task) => (
-                <a key={task.key} className="card" href={href({ view: "project", slug, tab: "tasks", item: task.key })}>
-                  <span className="key">{task.key}</span>
-                  <span>{task.title}</span>
-                  <div className="sub meta">{meta(task)}</div>
-                </a>
-              ))}
-            </div>
-          ))}
-        </div>
+        <Board slug={slug} groups={groups} />
       )}
     </div>
   );
