@@ -1,5 +1,5 @@
 import type { ProjectDetails, UsageTotals } from "../api";
-import { EditProjectButton, NewTaskButton, RunControls, StartRunButton } from "../actions";
+import { EditProjectButton, NewTaskButton, RestoreProjectButton, RunControls, StartRunButton } from "../actions";
 import { CliAction, CliCommand, Failure, Loading, PageHead, Section } from "../components";
 import { compactNumber, duration, plural, priorityLabel, relative, titleCase } from "../format";
 import { href, useApi } from "../hooks";
@@ -83,13 +83,17 @@ export function OverviewView({ slug }: { slug: string }) {
     <div className="page wide">
       <PageHead
         title={summary.name}
-        lede={summary.description || summary.root}
+        lede={summary.state === "archived" ? "Archived. Its tasks and history are kept, and it can't start runs until you restore it." : summary.description || summary.root}
         action={
-          <span className="confirm">
-            <EditProjectButton slug={summary.slug} name={summary.name} description={summary.description} />
-            <NewTaskButton slug={summary.slug} quiet />
-            <StartRunButton slug={summary.slug} milestones={data.phases} />
-          </span>
+          summary.state === "archived" ? (
+            <RestoreProjectButton slug={summary.slug} />
+          ) : (
+            <span className="confirm">
+              <EditProjectButton slug={summary.slug} name={summary.name} description={summary.description} root={summary.root} />
+              <NewTaskButton slug={summary.slug} quiet />
+              <StartRunButton slug={summary.slug} milestones={data.phases} />
+            </span>
+          )
         }
       />
       <div className="columns">

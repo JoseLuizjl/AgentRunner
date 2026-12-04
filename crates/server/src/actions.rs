@@ -475,6 +475,56 @@ pub async fn edit_milestone(
     .await
 }
 
+pub async fn archive_project(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let archived = agent_runner_engine::registry::archive_project(store, &project)?;
+        Ok(json!({ "project": archived }))
+    })
+    .await
+}
+
+pub async fn restore_project(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let restored = agent_runner_engine::registry::restore_project(store, &project)?;
+        Ok(json!({ "project": restored }))
+    })
+    .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveProjectBody {
+    /// The project's slug, typed by the user, as `--yes` is for the CLI.
+    confirm: String,
+}
+
+pub async fn remove_project(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+    Json(body): Json<RemoveProjectBody>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        if body.confirm.trim() != project.slug {
+            return Err(ApiError::bad_request(format!(
+                "type {} to confirm that its tasks, memory and session history are deleted",
+                project.slug
+            )));
+        }
+        agent_runner_engine::registry::remove_project(store, &project)?;
+        Ok(json!({ "removed": project.slug, "root": project.root_path }))
+    })
+    .await
+}
+
 impl ApiError {
     pub fn bad_request(message: impl Into<String>) -> ApiError {
         ApiError::new(StatusCode::BAD_REQUEST, message)

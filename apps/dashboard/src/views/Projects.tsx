@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import type { Overview } from "../api";
-import { AddProjectButton } from "../actions";
+import { AddProjectButton, RestoreProjectButton } from "../actions";
 import { CliCommand, Empty, Failure, Loading, PageHead, ProjectStatusLabel } from "../components";
 import { projectsSentence, tileColor } from "../format";
 import { href, useApi } from "../hooks";
@@ -64,6 +64,22 @@ export function Projects() {
           </ul>
           {visible.length === 0 ? <p className="more">No project matches “{query}”.</p> : null}
         </>
+      ) : null}
+      {data && data.archived.length > 0 ? (
+        <details className="archived">
+          <summary>Archived projects ({data.archived.length})</summary>
+          <ul className="rows">
+            {data.archived.map((project) => (
+              <li key={project.slug} className="row">
+                <a className="main" href={href({ view: "project", slug: project.slug, tab: "overview" })}>
+                  <span className="title">{project.name}</span>
+                  <span className="sub">{project.root}</span>
+                </a>
+                <RestoreProjectButton slug={project.slug} />
+              </li>
+            ))}
+          </ul>
+        </details>
       ) : null}
     </div>
   );
