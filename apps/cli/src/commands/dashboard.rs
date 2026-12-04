@@ -1,5 +1,9 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use agent_runner_process::{ProcessSpec, find_executable, run as run_process};
-use serde_json::json;
+use agent_runner_server::{CliLauncher, LaunchFailure};
+use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::error::{CliError, CliResult};
@@ -24,6 +28,47 @@ fn open_browser(url: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Runs this executable with `--json`. `start --detach` and `resume --detach` hand the run to a
+/// background worker and return within seconds, so the request doesn't wait for the run.
+fn cli_launcher() -> CliResult<CliLauncher> {
+    let program = std::env::current_exe()?;
+    Ok(Arc::new(move |args: &[String]| {
+        let failure = |kind: &str, message: String| LaunchFailure {
+            kind: kind.to_string(),
+            message,
+        };
+        let output = run_process(
+            &ProcessSpec::new(&program)
+                .args(std::iter::once("--json".to_string()).chain(args.iter().cloned()))
+                .timeout(Duration::from_secs(60)),
+        )
+        .map_err(|error| failure("failure", error.to_string()))?;
+        if output.success() {
+            return serde_json::from_str(&output.stdout)
+                .map_err(|_| failure("failure", "the command printed no JSON result".into()));
+        }
+        let error = serde_json::from_str::<Value>(&output.stderr)
+            .ok()
+            .and_then(|value| value.get("error").cloned());
+        let text = |key: &str| {
+            error
+                .as_ref()
+                .and_then(|e| e.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let message = match (text("message"), text("hint")) {
+            (Some(message), Some(hint)) => format!("{message}. {hint}"),
+            (Some(message), None) => message,
+            _ => output.stderr.trim().to_string(),
+        };
+        Err(failure(
+            &text("kind").unwrap_or_else(|| "failure".into()),
+            message,
+        ))
+    }))
+}
+
 pub fn run(app: &mut App, port: Option<u16>, no_open: bool) -> CliResult {
     app.store()?;
     let port = port.unwrap_or(app.config.dashboard.port);
@@ -38,6 +83,7 @@ pub fn run(app: &mut App, port: Option<u16>, no_open: bool) -> CliResult {
         .build()?;
     let paths = app.paths.clone();
     let out = app.out;
+    let launcher = cli_launcher()?;
     runtime.block_on(async move {
         let bound = agent_runner_server::bind(port).await.map_err(|error| CliError::unavailable(error.to_string()))?;
         let url = bound.url();
@@ -56,6 +102,6 @@ pub fn run(app: &mut App, port: Option<u16>, no_open: bool) -> CliResult {
         if !no_open {
             open_browser(&url);
         }
-        agent_runner_server::serve(bound, paths).await.map_err(|error| CliError::failure(error.to_string()))
+        agent_runner_server::serve(bound, paths, Some(launcher)).await.map_err(|error| CliError::failure(error.to_string()))
     })
 }

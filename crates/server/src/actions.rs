@@ -3,6 +3,7 @@
 
 use agent_runner_core::{Priority, RunStatus, TaskStatus};
 use agent_runner_engine::organizer::{self, TaskInput};
+use agent_runner_providers::provider_names;
 use agent_runner_store::{NewTask, TaskPatch};
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
@@ -10,8 +11,8 @@ use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::ServerState;
-use crate::api::{ApiError, ApiResult, with_store};
+use crate::api::{ApiError, ApiResult, store_task, with_store};
+use crate::{CliLauncher, LaunchFailure, ServerState};
 
 const ACTOR: &str = "dashboard";
 
@@ -200,6 +201,130 @@ pub async fn pause_run(
         Ok(json!({ "run": store.request_run_pause(&run.id)? }))
     })
     .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartRunBody {
+    #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    tasks: Vec<String>,
+    #[serde(default)]
+    milestone: Option<String>,
+    #[serde(default)]
+    max_tasks: Option<u32>,
+    #[serde(default)]
+    isolate: bool,
+}
+
+const MAX_TASKS_PER_RUN: u32 = 1_000;
+
+fn launcher(state: &ServerState) -> Result<CliLauncher, ApiError> {
+    state.launcher.clone().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "starting runs is only available in the dashboard served by `agent-runner dashboard`",
+        )
+    })
+}
+
+async fn launch(launcher: CliLauncher, args: Vec<String>) -> ApiResult {
+    tokio::task::spawn_blocking(move || launcher(&args))
+        .await
+        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map(Json)
+        .map_err(ApiError::from)
+}
+
+impl From<LaunchFailure> for ApiError {
+    fn from(failure: LaunchFailure) -> Self {
+        let status = match failure.kind.as_str() {
+            "not_found" => StatusCode::NOT_FOUND,
+            "invalid" => StatusCode::BAD_REQUEST,
+            "conflict" => StatusCode::CONFLICT,
+            "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+            "permission_required" => StatusCode::FORBIDDEN,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        ApiError::new(status, failure.message)
+    }
+}
+
+/// Starts a background run through `agent-runner start --detach`. Every value is checked against
+/// the store or the configuration first and passed as its own argument, never through a shell.
+pub async fn start_run(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+    Json(body): Json<StartRunBody>,
+) -> ApiResult {
+    let launcher = launcher(&state)?;
+    let paths = state.paths.clone();
+    let args = store_task(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let mut args: Vec<String> = vec![
+            "--project".into(),
+            project.slug.clone(),
+            "start".into(),
+            "--detach".into(),
+        ];
+        if let Some(provider) = body.provider.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+            let config =
+                agent_runner_config::AppConfig::load(&paths.config_file()).unwrap_or_default();
+            if !provider_names(&config).contains(&provider) {
+                return Err(ApiError::bad_request(format!("unknown provider '{provider}'")));
+            }
+            args.extend(["--provider".into(), provider]);
+        }
+        for key in cleaned(body.tasks) {
+            let task = store.task_by_key(project.id, &key)?;
+            args.extend(["--task".into(), task.key]);
+        }
+        if let Some(key) = body.milestone.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
+            let milestone = store.milestone_by_key(project.id, &key)?;
+            args.extend(["--milestone".into(), milestone.key]);
+        }
+        if let Some(count) = body.max_tasks {
+            if count == 0 || count > MAX_TASKS_PER_RUN {
+                return Err(ApiError::bad_request(format!(
+                    "max_tasks must be between 1 and {MAX_TASKS_PER_RUN}"
+                )));
+            }
+            args.extend(["--max-tasks".into(), count.to_string()]);
+        }
+        if body.isolate {
+            args.push("--isolate".into());
+        } else if !store
+            .list_runs(Some(project.id), &[RunStatus::Running], 1)?
+            .is_empty()
+        {
+            return Err(ApiError::conflict(
+                "a run is already working in this project's checkout; wait for it, stop it, or start an isolated run",
+            ));
+        }
+        Ok(args)
+    })
+    .await?;
+    launch(launcher, args).await
+}
+
+pub async fn resume_run(
+    State(state): State<ServerState>,
+    UrlPath(id): UrlPath<String>,
+) -> ApiResult {
+    let launcher = launcher(&state)?;
+    let args = store_task(&state, move |store| {
+        let run = store.run(&id)?;
+        if !run.status.is_resumable() {
+            return Err(ApiError::conflict(format!(
+                "the run is {} and can't be resumed",
+                run.status
+            )));
+        }
+        Ok(vec!["resume".to_string(), "--detach".into(), run.id])
+    })
+    .await?;
+    launch(launcher, args).await
 }
 
 impl ApiError {

@@ -82,6 +82,14 @@ pub async fn with_store<F>(state: &ServerState, work: F) -> ApiResult
 where
     F: FnOnce(&mut Store) -> Result<Value, ApiError> + Send + 'static,
 {
+    store_task(state, work).await.map(Json)
+}
+
+pub async fn store_task<T, F>(state: &ServerState, work: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut Store) -> Result<T, ApiError> + Send + 'static,
+{
     let database = state.database.clone();
     tokio::task::spawn_blocking(move || {
         let mut store = Store::open(&database)?;
@@ -92,7 +100,6 @@ where
         status: StatusCode::INTERNAL_SERVER_ERROR,
         message: error.to_string(),
     })?
-    .map(Json)
 }
 
 pub fn routes() -> Router<ServerState> {
@@ -114,6 +121,8 @@ pub fn routes() -> Router<ServerState> {
         )
         .route("/runs/{id}/stop", post(actions::stop_run))
         .route("/runs/{id}/pause", post(actions::pause_run))
+        .route("/runs/{id}/resume", post(actions::resume_run))
+        .route("/projects/{slug}/runs", post(actions::start_run))
         .route("/projects/{slug}/roadmap", get(roadmap))
         .route("/projects/{slug}/repository", get(repository))
         .route("/projects/{slug}/knowledge", get(knowledge_view))
@@ -736,6 +745,7 @@ async fn settings(State(state): State<ServerState>) -> ApiResult {
             "config_file": paths.config_file(),
             "default_provider": config.default_provider,
             "providers": config.providers.keys().collect::<Vec<_>>(),
+            "run_providers": agent_runner_providers::provider_names(&config),
             "runs": config.runs,
             "workspaces": workspaces,
             "daemon": { "running": daemon_running, "state": daemon },
