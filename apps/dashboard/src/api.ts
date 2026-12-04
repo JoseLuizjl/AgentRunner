@@ -72,6 +72,14 @@ export interface Session {
   summary: string | null;
 }
 
+export interface SessionEvent {
+  id: number;
+  kind: string;
+  message: string;
+  created_at: string;
+  payload: unknown;
+}
+
 export interface ActivityEvent {
   id: number;
   kind: string;

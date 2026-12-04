@@ -9,6 +9,8 @@ The dashboard is a read-only view of the same database the CLI uses: projects, e
 
 The task list, board and roadmap share one filter syntax: plain words match keys, titles and labels, and `status:`, `priority:`, `label:`, `agent:` and `milestone:` (or `phase:`) narrow by field, for example `status:blocked phase:audit`. The board scrolls sideways on narrow windows and shows the first 40 cards of each column until you ask for more. Roadmap tasks on the critical path are marked.
 
+A session page lists what the agent reported, in order: its messages, commands with their output and exit code, other tool calls, edited files, errors and limit warnings. While the session runs, new steps appear as they are recorded, and reopening the page picks up where it left off. Providers report different things: Codex sends a command's output and exit code with it, Claude Code sends output afterwards and marks failures without an exit code, and Antigravity sends neither, so the page says when something wasn't reported instead of filling it in. Sessions started from the agent itself through the integration record only their start, end and token use. Output is redacted and trimmed to its last 4,000 characters before it is stored.
+
 It can't start agents or change anything. Actions such as "New task" show the CLI command to run instead. Closing the page or stopping the server has no effect on running work.
 
 ## Access
