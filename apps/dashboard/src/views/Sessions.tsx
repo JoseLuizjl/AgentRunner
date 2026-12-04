@@ -1,6 +1,9 @@
+import { useState } from "react";
+
 import type { ActivityEvent, Session } from "../api";
 import { Empty, Failure, Loading, PageHead, Section } from "../components";
 import { compactNumber, duration, plural, relative, titleCase } from "../format";
+import { type DiffFile, type SessionDiff, patchLines, patchesByFile } from "../diff";
 import { href, useApi, useSessionEvents } from "../hooks";
 import { Icons, ProviderBadge } from "../icons";
 import { type TimelineEntry, buildTimeline, lineCount } from "../timeline";
@@ -165,6 +168,92 @@ function SessionActivity({ session }: { session: Session }) {
   );
 }
 
+function lineCounts(file: DiffFile) {
+  if (file.additions === null || file.deletions === null) return <span className="side">Binary</span>;
+  return (
+    <span className="side counts">
+      <span className="added">+{file.additions}</span> <span className="removed">-{file.deletions}</span>
+    </span>
+  );
+}
+
+function FileChange({ file, section }: { file: DiffFile; section: string | undefined }) {
+  const [open, setOpen] = useState(false);
+  if (section === undefined) {
+    return (
+      <li className="row">
+        <span className="title mono">{file.path}</span>
+        {lineCounts(file)}
+      </li>
+    );
+  }
+  return (
+    <li className="row change">
+      <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary>
+          <span className="title mono">{file.path}</span>
+          {lineCounts(file)}
+        </summary>
+        {open ? (
+          <pre className="patch">
+            {patchLines(section).map((line, index) => (
+              <span key={index} className={`patch-${line.kind}`}>
+                {line.text}
+                {"\n"}
+              </span>
+            ))}
+          </pre>
+        ) : null}
+      </details>
+    </li>
+  );
+}
+
+function SessionChanges({ session }: { session: Session }) {
+  const live = session.status === "running";
+  const { data, error } = useApi<SessionDiff>(live ? null : `/sessions/${encodeURIComponent(session.id)}/diff`);
+  if (live) {
+    return (
+      <Section title="Changes">
+        <p className="note">Changes are shown when the session ends.</p>
+      </Section>
+    );
+  }
+  if (error) return <Failure error={error} />;
+  if (!data) return null;
+  if (data.unavailable !== null) {
+    if (session.files_changed.length === 0) return null;
+    return (
+      <Section title="Files changed" count={session.files_changed.length}>
+        <p className="note">{data.unavailable}</p>
+        <ul className="rows">
+          {session.files_changed.map((file) => (
+            <li key={file} className="row mono">
+              {file}
+            </li>
+          ))}
+        </ul>
+      </Section>
+    );
+  }
+  const sections = patchesByFile(data.patch);
+  return (
+    <Section title="Changes" count={data.files.length}>
+      {data.files.length === 0 ? <p className="note">The session didn't change any files.</p> : null}
+      <ul className="rows changes">
+        {data.files.map((file) => (
+          <FileChange key={file.path} file={file} section={sections.get(file.path)} />
+        ))}
+      </ul>
+      {data.truncated ? (
+        <p className="note">
+          The diff is too long to show in full. <code>agent-runner session diff {session.id.slice(0, 8)}</code> prints all of it.
+        </p>
+      ) : null}
+    </Section>
+  );
+}
+
 export function SessionDetail({ id }: { id: string }) {
   const { data, error, loading } = useApi<{ session: Session; project: string }>(`/sessions/${encodeURIComponent(id)}`);
   if (error) return <Failure error={error} />;
@@ -205,17 +294,7 @@ export function SessionDetail({ id }: { id: string }) {
         ) : null}
       </dl>
       {session.summary ? <p>{session.summary}</p> : null}
-      {session.files_changed.length > 0 ? (
-        <Section title="Files changed" count={session.files_changed.length}>
-          <ul className="rows">
-            {session.files_changed.map((file) => (
-              <li key={file} className="row mono">
-                {file}
-              </li>
-            ))}
-          </ul>
-        </Section>
-      ) : null}
+      <SessionChanges session={session} />
       <SessionActivity session={session} />
     </div>
   );

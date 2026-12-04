@@ -186,6 +186,24 @@ button.link { background: none; border: 0; padding: 0; cursor: pointer; }
 .timeline .key { padding-top: 1px; }
 .timeline .prose-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .timeline .command { display: block; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.changes .change { display: block; }
+.changes summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none; }
+.changes summary::-webkit-details-marker { display: none; }
+.changes summary::before { content: "\25B8"; color: var(--faint); width: 10px; flex: none; }
+.changes details[open] > summary::before { content: "\25BE"; }
+.changes summary .title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.counts .added { color: var(--accent); }
+.counts .removed { color: var(--blocked); }
+.patch {
+  margin: 8px 0 0; padding: 8px 0; max-height: 480px; overflow: auto; font: 12px/18px var(--mono);
+  background: var(--raised); border: 1px solid var(--line); border-radius: 6px;
+}
+.patch span { display: block; padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.patch-meta { color: var(--faint); }
+.patch-hunk { color: var(--muted); background: var(--side); }
+.patch-add { color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.patch-del { color: var(--blocked); background: color-mix(in srgb, var(--blocked) 10%, transparent); }
+
 .timeline .output { margin-top: 4px; }
 .timeline .output summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 .timeline .output pre {

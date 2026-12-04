@@ -85,6 +85,8 @@ export interface Session {
   usage: { input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; cost_usd: number | null; source: string };
   files_changed: string[];
   summary: string | null;
+  start_tree: string | null;
+  end_tree: string | null;
 }
 
 export interface SessionEvent {
