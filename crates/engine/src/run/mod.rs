@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_runner_config::{AppPaths, ContextLevel, ProjectConfig, VerificationCommand};
-use agent_runner_core::text::{excerpt, normalized_hash};
+use agent_runner_core::text::{excerpt, normalized_hash, redact_secrets};
 use agent_runner_core::{
     BlockerKind, Checkpoint, CompletionSource, ExitReason, MemoryKind, Project, Provenance, Run,
     RunBudget, RunScope, RunStatus, SessionOrigin, SessionStatus, Task, TaskKind, TaskStatus,
@@ -1235,6 +1235,74 @@ fn session_paths(paths: &AppPaths, run_id: &str, task: &Task, attempt: u32) -> (
     )
 }
 
+/// Longest command output kept per event; the end of the output is kept, where failures show.
+const OUTPUT_EXCERPT_CHARS: usize = 4_000;
+
+/// Turns a provider event into a stored session event. Everything the agent printed goes through
+/// secret redaction first, since events are shown in the dashboard and exported in reports.
+fn session_event(event: &ProviderEvent) -> Option<(&'static str, String, serde_json::Value)> {
+    let clean = |text: &str, limit: usize| excerpt(&redact_secrets(text), limit);
+    Some(match event {
+        ProviderEvent::SessionStarted {
+            native_session_id,
+            model,
+        } => (
+            "agent.session",
+            format!("provider session {native_session_id}"),
+            serde_json::json!({ "native_session_id": native_session_id, "model": model }),
+        ),
+        ProviderEvent::Message { text } => {
+            ("agent.message", clean(text, 2_000), serde_json::Value::Null)
+        }
+        ProviderEvent::ToolUse { tool, detail } => (
+            "agent.tool",
+            if detail.is_empty() {
+                tool.clone()
+            } else {
+                format!("{tool}: {}", clean(detail, 300))
+            },
+            serde_json::json!({ "tool": tool }),
+        ),
+        ProviderEvent::CommandExecuted {
+            command,
+            exit_code,
+            output,
+        } => (
+            "agent.command",
+            clean(command, 1_000),
+            serde_json::json!({
+                "exit_code": exit_code,
+                "output": output.as_deref().map(|text| clean(text, OUTPUT_EXCERPT_CHARS)),
+            }),
+        ),
+        ProviderEvent::CommandOutput {
+            command,
+            output,
+            failed,
+        } => (
+            "agent.command_output",
+            clean(command, 1_000),
+            serde_json::json!({ "output": clean(output, OUTPUT_EXCERPT_CHARS), "failed": failed }),
+        ),
+        ProviderEvent::FileChanged { path } => {
+            ("agent.file_changed", path.clone(), serde_json::Value::Null)
+        }
+        ProviderEvent::RateLimit {
+            status, limit_type, ..
+        } if status != "allowed" => (
+            "agent.rate_limit",
+            format!("{} limit {status}", limit_type.clone().unwrap_or_default()),
+            serde_json::to_value(event).unwrap_or_default(),
+        ),
+        ProviderEvent::Error { message } => (
+            "agent.error",
+            clean(message, 1_000),
+            serde_json::Value::Null,
+        ),
+        _ => return None,
+    })
+}
+
 fn run_task(
     engine: &mut Engine<'_>,
     project: &Project,
@@ -1399,38 +1467,18 @@ fn run_task(
         let notify = &mut *engine.notify;
         let session_id = session.id.clone();
         let mut on_event = |provider_event: &ProviderEvent| {
-            let (kind, message) = match provider_event {
-                ProviderEvent::SessionStarted {
-                    native_session_id, ..
-                } => (
-                    "agent.session",
-                    format!("provider session {native_session_id}"),
-                ),
-                ProviderEvent::CommandExecuted { command, .. } => {
-                    ("agent.command", command.chars().take(300).collect())
-                }
-                ProviderEvent::FileChanged { path } => ("agent.file_changed", path.clone()),
-                ProviderEvent::RateLimit {
-                    status, limit_type, ..
-                } if status != "allowed" => (
-                    "agent.rate_limit",
-                    format!("{} limit {status}", limit_type.clone().unwrap_or_default()),
-                ),
-                ProviderEvent::Error { message } => {
-                    ("agent.error", message.chars().take(300).collect())
-                }
-                ProviderEvent::Message { text } => {
-                    let first = text
-                        .lines()
-                        .find(|line| !line.trim().is_empty())
-                        .unwrap_or_default();
-                    notify(&Notice::Agent {
-                        summary: first.chars().take(160).collect(),
-                    });
-                    return;
-                }
-                _ => return,
+            let Some((kind, message, payload)) = session_event(provider_event) else {
+                return;
             };
+            if let ProviderEvent::Message { text } = provider_event {
+                let first = text
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or_default();
+                notify(&Notice::Agent {
+                    summary: first.chars().take(160).collect(),
+                });
+            }
             let _ = store.add_event(&NewEvent {
                 project_id: Some(project.id),
                 run_id: Some(run_id.to_string()),
@@ -1438,7 +1486,7 @@ fn run_task(
                 task_id: Some(task.id),
                 kind: kind.to_string(),
                 message,
-                payload: serde_json::to_value(provider_event).unwrap_or_default(),
+                payload,
             });
         };
         executor.execute(&request, Some(&log_path), cancel, &mut on_event, &mut || {})

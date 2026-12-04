@@ -122,6 +122,20 @@ pub struct ClaudeParser {
     commands: Vec<String>,
     files: Vec<String>,
     saw_result: bool,
+    /// Shell commands waiting for their tool result, by tool_use id.
+    pending_commands: Vec<(String, String)>,
+}
+
+fn tool_result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 fn token(value: &Value, key: &str) -> Option<u64> {
@@ -129,7 +143,7 @@ fn token(value: &Value, key: &str) -> Option<u64> {
 }
 
 impl ClaudeParser {
-    fn tool_event(&mut self, name: &str, input: &Value) -> ProviderEvent {
+    fn tool_event(&mut self, id: Option<&str>, name: &str, input: &Value) -> ProviderEvent {
         match name {
             "Bash" | "PowerShell" => {
                 let command = input
@@ -138,9 +152,14 @@ impl ClaudeParser {
                     .unwrap_or_default()
                     .to_string();
                 self.commands.push(command.clone());
+                if let Some(id) = id {
+                    self.pending_commands
+                        .push((id.to_string(), command.clone()));
+                }
                 ProviderEvent::CommandExecuted {
                     command,
                     exit_code: None,
+                    output: None,
                 }
             }
             "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
@@ -227,10 +246,39 @@ impl EventParser for ClaudeParser {
                                 .unwrap_or("tool")
                                 .to_string();
                             let input = block.get("input").cloned().unwrap_or(Value::Null);
-                            events.push(self.tool_event(&name, &input));
+                            let id = block.get("id").and_then(Value::as_str);
+                            events.push(self.tool_event(id, &name, &input));
                         }
                         _ => {}
                     }
+                }
+            }
+            Some("user") => {
+                let content = event
+                    .pointer("/message/content")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for block in content {
+                    if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                        continue;
+                    }
+                    let Some(id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(index) = self
+                        .pending_commands
+                        .iter()
+                        .position(|(known, _)| known == id)
+                    else {
+                        continue;
+                    };
+                    let (_, command) = self.pending_commands.remove(index);
+                    events.push(ProviderEvent::CommandOutput {
+                        command,
+                        output: tool_result_text(block.get("content")),
+                        failed: block.get("is_error").and_then(Value::as_bool) == Some(true),
+                    });
                 }
             }
             Some("rate_limit_event") => {
@@ -405,6 +453,26 @@ impl EventParser for ClaudeParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_output_is_matched_to_its_command() {
+        let mut parser = ClaudeParser::default();
+        let started = parser.on_line(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"cargo test"}}]}}"#);
+        assert!(
+            matches!(&started[0], ProviderEvent::CommandExecuted { command, .. } if command == "cargo test")
+        );
+        let finished = parser.on_line(r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"t9","type":"tool_result","content":[{"type":"text","text":"test result: FAILED"}],"is_error":true}]}}"#);
+        assert_eq!(
+            finished,
+            vec![ProviderEvent::CommandOutput {
+                command: "cargo test".into(),
+                output: "test result: FAILED".into(),
+                failed: true,
+            }]
+        );
+        let unrelated = parser.on_line(r#"{"type":"user","message":{"content":[{"tool_use_id":"t1","type":"tool_result","content":"file read"}]}}"#);
+        assert!(unrelated.is_empty());
+    }
     use std::time::Duration;
 
     const SUCCESS: &str = include_str!("../tests/fixtures/claude-success.jsonl");

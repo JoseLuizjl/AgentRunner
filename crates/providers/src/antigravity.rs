@@ -174,6 +174,7 @@ impl EventParser for AntigravityParser {
                         events.push(ProviderEvent::CommandExecuted {
                             command,
                             exit_code: None,
+                            output: None,
                         });
                     } else if ["write", "edit", "replace", "create"]
                         .iter()
