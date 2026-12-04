@@ -18,3 +18,15 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 - MCP server, Claude Code session hooks, reversible integration installer and project bootstrap prompt.
 - Read-only GitHub sync through the GitHub CLI and local repository views.
 - Optional local dashboard with light and dark themes.
+- Antigravity (`agy`) as a built-in provider.
+- Isolated runs in Agent Runner's own git worktrees (`start --isolate`), merging verified tasks into an `agent-runner/integration` branch, and parallel runs (`start --parallel N`).
+- Independent review: a second agent can review each verified change and send it back with findings.
+- Import of task tables from roadmaps and of PDF specifications; CMake build and test detection.
+- Optional semantic memory search with a local embedding model through Ollama.
+- Commands: `setup`, `new`, `scan`, `analyze`, `simulate`, `maintain`, `workflow`, `release` and `instructions`.
+
+### Fixed
+
+- Passing verification on an untouched repository no longer completes a task as verified.
+- Codex token usage no longer counts cached input and reasoning tokens twice.
+- Sessions of crashed runs are closed instead of staying "running".
