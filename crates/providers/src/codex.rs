@@ -232,8 +232,16 @@ impl EventParser for CodexParser {
                             .get("exit_code")
                             .and_then(Value::as_i64)
                             .map(|code| code as i32);
+                        let output = item
+                            .get("aggregated_output")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
                         self.commands.push(command.clone());
-                        events.push(ProviderEvent::CommandExecuted { command, exit_code });
+                        events.push(ProviderEvent::CommandExecuted {
+                            command,
+                            exit_code,
+                            output,
+                        });
                     }
                     Some("file_change") => {
                         for change in item

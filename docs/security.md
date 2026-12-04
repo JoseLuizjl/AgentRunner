@@ -30,7 +30,7 @@ Responses carry a strict Content-Security-Policy (no inline scripts or styles, n
 
 ## Credentials and data
 
-Agent Runner stores no credentials; the agents and the GitHub CLI keep their own sign-in. Session logs and verification output go through secret redaction before they are written (GitHub, OpenAI and Anthropic keys, Slack tokens, AWS access keys, Google API keys, bearer tokens, private keys and `key=value` secrets). Git remote URLs are stored and shown without embedded credentials. Claude Code transcripts are read for statistics only and not copied.
+Agent Runner stores no credentials; the agents and the GitHub CLI keep their own sign-in. Session logs, the agent activity shown on session pages and verification output go through secret redaction before they are written (GitHub, OpenAI and Anthropic keys, Slack tokens, AWS access keys, Google API keys, bearer tokens, private keys and `key=value` secrets). Git remote URLs are stored and shown without embedded credentials. Claude Code transcripts are read for statistics only and not copied.
 
 There is no telemetry. Agent Runner itself sends nothing over the network; your agents and `gh` make their own connections.
 

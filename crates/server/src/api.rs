@@ -121,6 +121,7 @@ pub fn routes() -> Router<ServerState> {
         .route("/projects/{slug}/instructions", get(instructions))
         .route("/sessions", get(sessions))
         .route("/sessions/{id}", get(session))
+        .route("/sessions/{id}/events", get(session_events))
         .route("/activity", get(activity))
         .route("/settings", get(settings))
         .route("/events", get(events))
@@ -178,11 +179,7 @@ fn summary(store: &Store, project: &Project) -> Result<Value, ApiError> {
         ],
         10,
     )?;
-    let last_activity = store
-        .recent_events(Some(project.id), None, 1)?
-        .into_iter()
-        .next()
-        .map(|e| e.created_at);
+    let last_activity = store.last_event_at(project.id)?;
     let mut parts = Vec::new();
     let mut status = "quiet";
     if let Some(blocked) = tasks.iter().find(|t| t.status == TaskStatus::Blocked) {
@@ -622,13 +619,33 @@ async fn sessions(
 async fn session(State(state): State<ServerState>, UrlPath(id): UrlPath<String>) -> ApiResult {
     with_store(&state, move |store| {
         let session = store.session(&id)?;
-        let events: Vec<_> = store
-            .recent_events(Some(session.project_id), session.run_id.as_deref(), 400)?
-            .into_iter()
-            .filter(|e| e.session_id.as_deref() == Some(session.id.as_str()))
-            .collect();
         let project = store.project(session.project_id)?;
-        Ok(json!({ "session": session, "project": project.slug, "events": events }))
+        Ok(json!({ "session": session, "project": project.slug }))
+    })
+    .await
+}
+
+const SESSION_EVENT_PAGE: usize = 500;
+
+#[derive(Deserialize)]
+struct AfterQuery {
+    after: Option<i64>,
+}
+
+/// One page of a session's events after `after`. The dashboard keeps the last id it has and asks
+/// for what came later whenever the event stream reports a change, so a refresh or reconnect
+/// picks up exactly where the page left off.
+async fn session_events(
+    State(state): State<ServerState>,
+    UrlPath(id): UrlPath<String>,
+    Query(query): Query<AfterQuery>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let session = store.session(&id)?;
+        let events =
+            store.session_events(&session.id, query.after.unwrap_or(0), SESSION_EVENT_PAGE)?;
+        let more = events.len() == SESSION_EVENT_PAGE;
+        Ok(json!({ "events": events, "more": more }))
     })
     .await
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
-import { ApiError, api, send } from "./api";
+import { ApiError, type SessionEvent, api, send } from "./api";
 
 export type Route =
   | { view: "projects" }
@@ -92,6 +92,62 @@ export function useLiveUpdates(callback: () => void) {
       window.clearTimeout(timer);
     };
   }, [callback]);
+}
+
+/**
+ * A session's events, loaded once and then extended with whatever came after the last one each
+ * time the server reports a change. Changes that arrive during a fetch trigger one more pass.
+ */
+export function useSessionEvents(id: string): { events: SessionEvent[]; error: ApiError | null; loaded: boolean } {
+  const [events, setEvents] = useState<SessionEvent[]>([]);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    let last = 0;
+    let running = false;
+    let again = false;
+    setEvents([]);
+    setError(null);
+    setLoaded(false);
+    const pull = async () => {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
+      try {
+        do {
+          again = false;
+          let more = true;
+          while (more && !cancelled) {
+            const page = await api<{ events: SessionEvent[]; more: boolean }>(`/sessions/${encodeURIComponent(id)}/events?after=${last}`);
+            if (cancelled) return;
+            const fresh = page.events;
+            const newest = fresh.at(-1);
+            if (newest) {
+              last = newest.id;
+              setEvents((previous) => previous.concat(fresh));
+            }
+            more = page.more;
+          }
+        } while (again && !cancelled);
+        if (!cancelled) setError(null);
+      } catch (failure: unknown) {
+        if (!cancelled) setError(failure instanceof ApiError ? failure : new ApiError(0, String(failure)));
+      } finally {
+        running = false;
+        if (!cancelled) setLoaded(true);
+      }
+    };
+    void pull();
+    const unsubscribe = onDataChange(() => void pull());
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [id]);
+  return { events, error, loaded };
 }
 
 export interface Loadable<T> {

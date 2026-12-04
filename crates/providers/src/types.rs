@@ -78,6 +78,15 @@ pub enum ProviderEvent {
     CommandExecuted {
         command: String,
         exit_code: Option<i32>,
+        /// Present when the provider reports output together with the command (Codex).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+    /// Output that arrives after the command was reported (Claude Code's tool results).
+    CommandOutput {
+        command: String,
+        output: String,
+        failed: bool,
     },
     FileChanged {
         path: String,

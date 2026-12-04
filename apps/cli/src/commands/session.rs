@@ -69,12 +69,7 @@ pub fn run(app: &mut App, command: SessionCommand) -> CliResult {
         }
         SessionCommand::Show { id } => {
             let session = app.store()?.session(&id)?;
-            let events: Vec<_> = app
-                .store()?
-                .recent_events(Some(session.project_id), session.run_id.as_deref(), 300)?
-                .into_iter()
-                .filter(|event| event.session_id.as_deref() == Some(session.id.as_str()))
-                .collect();
+            let events = app.store()?.session_events(&session.id, 0, 2_000)?;
             app.out
                 .emit(&json!({ "session": session, "events": events }), |style| {
                     let usage = &session.usage;
@@ -133,11 +128,14 @@ pub fn run(app: &mut App, command: SessionCommand) -> CliResult {
                     if !events.is_empty() {
                         lines.push(format!("\n{}", style.bold("Activity")));
                         for event in &events {
+                            let first = event.message.lines().next().unwrap_or_default();
+                            let shown: String = first.chars().take(200).collect();
+                            let cut = shown.len() < event.message.trim_end().len();
                             lines.push(format!(
-                                "  {} {:<18} {}",
+                                "  {} {:<20} {shown}{}",
                                 style.dim(&event.created_at.format("%H:%M:%S").to_string()),
                                 event.kind,
-                                event.message
+                                if cut { " …" } else { "" }
                             ));
                         }
                     }

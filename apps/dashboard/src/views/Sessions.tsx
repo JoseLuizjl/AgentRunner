@@ -1,8 +1,9 @@
 import type { ActivityEvent, Session } from "../api";
 import { Empty, Failure, Loading, PageHead, Section } from "../components";
-import { compactNumber, duration, relative, titleCase } from "../format";
-import { href, useApi } from "../hooks";
+import { compactNumber, duration, plural, relative, titleCase } from "../format";
+import { href, useApi, useSessionEvents } from "../hooks";
 import { Icons, ProviderBadge } from "../icons";
+import { type TimelineEntry, buildTimeline, lineCount } from "../timeline";
 
 const statusTone: Record<string, string> = { running: "working", succeeded: "done", failed: "failed", timed_out: "failed", cancelled: "", interrupted: "failed" };
 const statusText: Record<string, string> = { running: "Working", succeeded: "Finished", failed: "Failed", timed_out: "Timed out", cancelled: "Stopped", interrupted: "Interrupted" };
@@ -57,15 +58,115 @@ export function SessionsView({ project }: { project?: string }) {
   );
 }
 
-interface SessionEvent {
-  id: number;
-  kind: string;
-  message: string;
-  created_at: string;
+function time(iso: string): string {
+  return new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function CommandOutput({ entry, live, provider }: { entry: Extract<TimelineEntry, { type: "command" }>; live: boolean; provider: string }) {
+  if (entry.output === null) {
+    if (live) return <span className="sub">No output yet</span>;
+    return <span className="sub">{entry.recorded ? `Output not reported by ${titleCase(provider)}` : "Output not recorded for this session"}</span>;
+  }
+  if (entry.output.trim() === "") return <span className="sub">No output</span>;
+  return (
+    <details className="output" open={entry.failed}>
+      <summary>Output, {plural(lineCount(entry.output), "line")}</summary>
+      <pre>{entry.output}</pre>
+    </details>
+  );
+}
+
+function TimelineRow({ entry, live, provider }: { entry: TimelineEntry; live: boolean; provider: string }) {
+  switch (entry.type) {
+    case "message":
+      return (
+        <li className="row step">
+          <span className="key">Agent</span>
+          <span className="main prose-text">{entry.text}</span>
+          <span className="meta">{time(entry.at)}</span>
+        </li>
+      );
+    case "command":
+      return (
+        <li className="row step">
+          <span className="key">Command</span>
+          <span className="main">
+            <code className="command">{entry.command}</code>
+            <CommandOutput entry={entry} live={live} provider={provider} />
+          </span>
+          <span className={`meta ${entry.failed ? "tone-blocked" : ""}`}>
+            {entry.exitCode !== null ? `exit ${entry.exitCode} · ` : entry.failed ? "failed · " : ""}
+            {time(entry.at)}
+          </span>
+        </li>
+      );
+    case "tool":
+      return (
+        <li className="row step">
+          <span className="key">Tool</span>
+          <span className="main wrap">{entry.text}</span>
+          <span className="meta">{time(entry.at)}</span>
+        </li>
+      );
+    case "file":
+      return (
+        <li className="row step">
+          <span className="key">Edited</span>
+          <span className="main mono wrap">{entry.path}</span>
+          <span className="meta">{time(entry.at)}</span>
+        </li>
+      );
+    case "notice":
+      return (
+        <li className="row step">
+          <span className="key">{entry.label}</span>
+          <span className={`main wrap ${entry.alert ? "tone-blocked" : ""}`}>{entry.text}</span>
+          <span className="meta">{time(entry.at)}</span>
+        </li>
+      );
+  }
+}
+
+function SessionActivity({ session }: { session: Session }) {
+  const { events, error, loaded } = useSessionEvents(session.id);
+  const live = session.status === "running";
+  const entries = buildTimeline(events);
+  if (error && events.length === 0) return <Failure error={error} />;
+  return (
+    <Section
+      title="Activity"
+      count={entries.length}
+      action={
+        live && entries.length > 10 ? (
+          <button type="button" className="button quiet" onClick={() => document.getElementById("session-end")?.scrollIntoView({ behavior: "smooth" })}>
+            Latest
+          </button>
+        ) : undefined
+      }
+    >
+      {!loaded ? <Loading /> : null}
+      {loaded && entries.length === 0 ? (
+        <p className="note">
+          {session.origin === "hook"
+            ? "Sessions started directly in the agent record their start, end and token usage, not individual steps."
+            : live
+              ? "Nothing reported yet."
+              : "This session recorded no activity."}
+        </p>
+      ) : null}
+      <ul className="rows timeline">
+        {entries.map((entry) => (
+          <TimelineRow key={entry.id} entry={entry} live={live} provider={session.provider} />
+        ))}
+      </ul>
+      {live ? <p className="note">Live. New steps appear as the agent reports them.</p> : null}
+      <span id="session-end" />
+    </Section>
+  );
 }
 
 export function SessionDetail({ id }: { id: string }) {
-  const { data, error, loading } = useApi<{ session: Session; project: string; events: SessionEvent[] }>(`/sessions/${encodeURIComponent(id)}`);
+  const { data, error, loading } = useApi<{ session: Session; project: string }>(`/sessions/${encodeURIComponent(id)}`);
   if (error) return <Failure error={error} />;
   if (loading && !data) return <Loading />;
   if (!data) return null;
@@ -115,17 +216,7 @@ export function SessionDetail({ id }: { id: string }) {
           </ul>
         </Section>
       ) : null}
-      <Section title="Activity" count={data.events.length}>
-        <ul className="rows">
-          {data.events.map((event) => (
-            <li key={event.id} className="row">
-              <span className="key">{event.kind.replace("agent.", "")}</span>
-              <span className="main mono">{event.message}</span>
-              <span className="meta">{relative(event.created_at)}</span>
-            </li>
-          ))}
-        </ul>
-      </Section>
+      <SessionActivity session={session} />
     </div>
   );
 }

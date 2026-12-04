@@ -546,6 +546,9 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The latest orchestration events, oldest first. What the agent itself did (`agent.*`) is
+    /// left out so a busy session can't push run and task events out of the window; use
+    /// [`Store::session_events`] for that.
     pub fn recent_events(
         &self,
         project_id: Option<i64>,
@@ -553,13 +556,37 @@ impl Store {
         limit: usize,
     ) -> StoreResult<Vec<Event>> {
         let mut statement = self.conn().prepare(
-            "SELECT * FROM events WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR run_id = ?2) ORDER BY id DESC LIMIT ?3",
+            "SELECT * FROM events WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR run_id = ?2) AND kind NOT LIKE 'agent.%' ORDER BY id DESC LIMIT ?3",
         )?;
         let rows =
             statement.query_map(params![project_id, run_id, limit as i64], event_from_row)?;
         let mut events: Vec<Event> = rows.collect::<Result<_, _>>()?;
         events.reverse();
         Ok(events)
+    }
+
+    /// Every event of one session after `after_id`, oldest first, at most `limit`.
+    pub fn session_events(
+        &self,
+        session_id: &str,
+        after_id: i64,
+        limit: usize,
+    ) -> StoreResult<Vec<Event>> {
+        let mut statement = self.conn().prepare(
+            "SELECT * FROM events WHERE session_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3",
+        )?;
+        let rows =
+            statement.query_map(params![session_id, after_id, limit as i64], event_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn last_event_at(&self, project_id: i64) -> StoreResult<Option<DateTime<Utc>>> {
+        let events: Vec<Event> = self
+            .conn()
+            .prepare("SELECT * FROM events WHERE project_id = ?1 ORDER BY id DESC LIMIT 1")?
+            .query_map(params![project_id], event_from_row)?
+            .collect::<Result<_, _>>()?;
+        Ok(events.into_iter().next().map(|event| event.created_at))
     }
 
     pub fn change_fingerprint(&self) -> StoreResult<String> {
