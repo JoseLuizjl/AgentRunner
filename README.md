@@ -1,10 +1,10 @@
 # Agent Runner
 
-Agent Runner keeps a project's backlog, progress and memory outside your coding agent, and drives Claude Code, Codex or any other CLI agent through that backlog one task at a time. When a session ends, hits a usage limit or crashes, the next one picks up from what is recorded, so long projects keep moving without you typing "continue".
+Agent Runner keeps a project's backlog, progress and memory outside your coding agent, and drives Claude Code, Codex, Antigravity or any other CLI agent through that backlog one task at a time. When a session ends, hits a usage limit or crashes, the next one picks up from what is recorded, so long projects keep moving without you typing "continue".
 
 It runs locally. Everything lives in a SQLite database on your machine, agents use their own sign-in, and nothing is sent anywhere by Agent Runner itself.
 
-You can use it just to organize work, connect it to the agent you already use through MCP, or let it run the backlog on its own. In that last mode each task gets a fresh session with a compact context brief. When the project has build and test commands configured, Agent Runner runs them itself, and they decide whether a task is done rather than the agent's report. Unfinished work is continued in a new session, failures are retried with their output, and usage limits pause the run until the provider resets.
+You can use it just to organize work, connect it to the agent you already use through MCP, or let it run the backlog on its own. In that last mode each task gets a fresh session with a compact context brief. When the project has build and test commands configured, Agent Runner runs them itself, and they decide whether a task is done rather than the agent's report. Unfinished work is continued in a new session, failures are retried with their output, and usage limits pause the run until the provider resets. Optionally, a second agent reviews each verified change before it is accepted.
 
 ## Install
 
@@ -20,6 +20,13 @@ agent-runner doctor
 
 `doctor` checks the data directory, git, the GitHub CLI and which agents are installed and signed in. Agent Runner is tested on Windows and Linux; macOS should work but has not been tested.
 
+To pick a default agent, connect it through MCP and start the daemon at login in one go:
+
+```sh
+agent-runner setup --provider claude --integration claude --daemon         # shows what it would do
+agent-runner setup --provider claude --integration claude --daemon --yes
+```
+
 ## Quick start
 
 Register a project and track work without any agent involved:
@@ -34,6 +41,8 @@ agent-runner task done PRJ-1 --verify
 ```
 
 `init` writes `.agent-runner/project.toml` with the build and test commands it detected. Those commands are what `--verify` and autonomous runs use to decide whether work is done; check them and adjust if needed.
+
+Starting from scratch, `agent-runner new my-app --spec SPEC.md` creates the folder with a git repository, registers it and imports the spec as its backlog. `agent-runner analyze` summarizes an existing project's state and what needs attention.
 
 Import an existing plan instead of typing tasks. Checklists, task tables and headings become milestones, tasks and dependencies:
 
@@ -61,7 +70,10 @@ For a single request there is no need to plan first:
 ```sh
 agent-runner fix "Startup crashes when the config file is missing"
 agent-runner review "Error handling in the sync module"
+agent-runner simulate "Sign up and create a first project" --persona "a first-time user on a phone"
 ```
+
+`simulate` has an agent use the product as that person would and report where it went wrong, without changing code.
 
 ## Dashboard
 
