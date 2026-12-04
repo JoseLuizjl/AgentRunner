@@ -252,3 +252,81 @@ async fn change_stream_reports_mutations_that_add_no_events() {
     .expect("a change notification within 10 seconds");
     assert!(received.contains("event: change"), "{received}");
 }
+
+#[tokio::test]
+async fn session_events_are_paged_after_the_last_seen_id() {
+    let (_dir, state) = setup();
+    let session_id = {
+        let mut store = Store::open(&state.database).expect("store");
+        let project = store.find_project("demo").expect("project");
+        let session = store
+            .create_session(&agent_runner_store::NewSession {
+                project_id: project.id,
+                run_id: None,
+                task_id: None,
+                provider: "codex".into(),
+                model: None,
+                origin: agent_runner_core::SessionOrigin::AgentRunner,
+                objective: Some("Convert totals".into()),
+                attempt: 1,
+                log_path: None,
+                native_session_id: None,
+            })
+            .expect("session");
+        for (kind, message) in [
+            ("agent.message", "Reading the totals module"),
+            ("agent.command", "cargo test"),
+            ("task.checkpoint", "tests pass"),
+        ] {
+            store
+                .add_event(&agent_runner_store::NewEvent {
+                    project_id: Some(project.id),
+                    session_id: Some(session.id.clone()),
+                    kind: kind.into(),
+                    message: message.into(),
+                    payload: serde_json::json!({ "exit_code": 0 }),
+                    ..Default::default()
+                })
+                .expect("event");
+        }
+        let orchestration = store
+            .recent_events(Some(project.id), None, 50)
+            .expect("events");
+        assert!(
+            orchestration.iter().all(|e| !e.kind.starts_with("agent.")),
+            "agent activity stays out of the orchestration feed"
+        );
+        session.id
+    };
+    let app = router(state);
+    let host = format!("localhost:{PORT}");
+    let get = |uri: String| request(Method::GET, &uri, &host, Some(TOKEN));
+    let all = json(
+        app.clone()
+            .oneshot(get(format!("/api/v1/sessions/{session_id}/events")))
+            .await
+            .expect("call"),
+    )
+    .await;
+    let events = all["events"].as_array().expect("events");
+    assert_eq!(events.len(), 3, "{all}");
+    assert_eq!(events[1]["kind"], "agent.command");
+    assert_eq!(events[1]["payload"]["exit_code"], 0);
+    assert_eq!(all["more"], false);
+    let first_id = events[0]["id"].as_i64().expect("id");
+    let later = json(
+        app.clone()
+            .oneshot(get(format!(
+                "/api/v1/sessions/{session_id}/events?after={first_id}"
+            )))
+            .await
+            .expect("call"),
+    )
+    .await;
+    assert_eq!(later["events"].as_array().expect("events").len(), 2);
+    let missing = app
+        .oneshot(get("/api/v1/sessions/nope/events".into()))
+        .await
+        .expect("call");
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}

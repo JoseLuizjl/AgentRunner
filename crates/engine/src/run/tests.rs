@@ -1664,3 +1664,41 @@ fn blocked_tasks_keep_their_kind_and_repeated_shared_blockers_stop_the_run() {
         "blocked sessions that wrote files made progress"
     );
 }
+
+#[test]
+fn agent_output_is_redacted_and_trimmed_before_it_is_stored() {
+    let noisy = format!(
+        "{}\nexport TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123\ntest result: FAILED",
+        "compiling\n".repeat(1_000)
+    );
+    let (kind, message, payload) = session_event(&ProviderEvent::CommandExecuted {
+        command: "cargo test".into(),
+        exit_code: Some(101),
+        output: Some(noisy),
+    })
+    .expect("commands are recorded");
+    assert_eq!(kind, "agent.command");
+    assert_eq!(message, "cargo test");
+    assert_eq!(payload["exit_code"], 101);
+    let output = payload["output"].as_str().expect("output");
+    assert!(output.ends_with("test result: FAILED"), "the end is kept");
+    assert!(output.chars().count() < 4_100);
+    assert!(!output.contains("ghp_"), "{output}");
+
+    let (kind, message, _) = session_event(&ProviderEvent::Message {
+        text: "Using api_key=supersecretvalue to call the service".into(),
+    })
+    .expect("messages are recorded");
+    assert_eq!(kind, "agent.message");
+    assert!(!message.contains("supersecretvalue"), "{message}");
+
+    assert!(
+        session_event(&ProviderEvent::RateLimit {
+            status: "allowed".into(),
+            limit_type: None,
+            resets_at: None,
+            utilization: None,
+        })
+        .is_none()
+    );
+}
