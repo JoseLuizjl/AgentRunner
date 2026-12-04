@@ -19,6 +19,7 @@ export interface ProjectSummary {
 
 export interface Overview {
   projects: ProjectSummary[];
+  archived: { slug: string; name: string; root: string }[];
   active_sessions: number;
 }
 

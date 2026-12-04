@@ -186,6 +186,11 @@ button.link { background: none; border: 0; padding: 0; cursor: pointer; }
 .timeline .key { padding-top: 1px; }
 .timeline .prose-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .timeline .command { display: block; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.lifecycle { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.lifecycle h3 { margin: 0 0 4px; font-size: 14px; }
+details.archived { margin-top: 24px; }
+details.archived > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+
 .changes .change { display: block; }
 .changes summary { display: flex; align-items: baseline; gap: 8px; cursor: pointer; list-style: none; }
 .changes summary::-webkit-details-marker { display: none; }

@@ -115,6 +115,9 @@ pub fn routes() -> Router<ServerState> {
             "/projects/{slug}/milestones",
             post(actions::create_milestone),
         )
+        .route("/projects/{slug}/archive", post(actions::archive_project))
+        .route("/projects/{slug}/restore", post(actions::restore_project))
+        .route("/projects/{slug}/remove", post(actions::remove_project))
         .route(
             "/projects/{slug}/milestones/{key}",
             patch(actions::edit_milestone),
@@ -302,7 +305,12 @@ async fn overview(State(state): State<ServerState>) -> ApiResult {
             .into_iter()
             .filter(|s| s.status == SessionStatus::Running)
             .count();
-        Ok(json!({ "projects": summaries, "active_sessions": active_sessions }))
+        let archived: Vec<Value> = projects
+            .iter()
+            .filter(|p| p.state == ProjectState::Archived)
+            .map(|p| json!({ "slug": p.slug, "name": p.name, "root": p.root_path }))
+            .collect();
+        Ok(json!({ "projects": summaries, "archived": archived, "active_sessions": active_sessions }))
     })
     .await
 }
