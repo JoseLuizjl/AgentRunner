@@ -167,6 +167,7 @@ fn recover_runs_stale_before(
     stale_before: DateTime<Utc>,
 ) -> EngineResult<Vec<Run>> {
     let stale = store.mark_stale_runs_interrupted(stale_before)?;
+    store.interrupt_orphaned_sessions()?;
     for run in &stale {
         let released = store.release_leases_owned_by(&run.id)?;
         store.interrupt_open_sessions(&run.id)?;

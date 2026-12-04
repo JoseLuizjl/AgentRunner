@@ -5,7 +5,7 @@ import { href, useApi } from "../hooks";
 import { Icons, ProviderBadge } from "../icons";
 
 const statusTone: Record<string, string> = { running: "working", succeeded: "done", failed: "failed", timed_out: "failed", cancelled: "", interrupted: "failed" };
-const statusText: Record<string, string> = { running: "Working", succeeded: "Done", failed: "Failed", timed_out: "Timed out", cancelled: "Stopped", interrupted: "Interrupted" };
+const statusText: Record<string, string> = { running: "Working", succeeded: "Finished", failed: "Failed", timed_out: "Timed out", cancelled: "Stopped", interrupted: "Interrupted" };
 
 function SessionRow({ session, showProject }: { session: Session; showProject: boolean }) {
   const detail = session.summary ?? session.exit_reason ?? (session.origin === "hook" ? "Started from the agent directly" : "");
