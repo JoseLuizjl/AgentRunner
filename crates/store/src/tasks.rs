@@ -1,6 +1,6 @@
 use agent_runner_core::{
-    CompletionSource, DomainError, EvidenceKind, Feature, FeatureEvidence, FeatureMaturity,
-    Milestone, Priority, Task, TaskGraph, TaskKind, TaskStatus,
+    BlockerKind, CompletionSource, DomainError, EvidenceKind, Feature, FeatureEvidence,
+    FeatureMaturity, Milestone, Priority, Task, TaskGraph, TaskKind, TaskStatus,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
@@ -142,6 +142,7 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         continuations: row.get("continuations")?,
         not_before: optional_timestamp(row, "not_before")?,
         blocked_reason: row.get("blocked_reason")?,
+        blocker_kind: optional_enumeration::<BlockerKind>(row, "blocker_kind")?,
         lease_owner: row.get("lease_owner")?,
         lease_expires_at: optional_timestamp(row, "lease_expires_at")?,
         completion_source: optional_enumeration::<CompletionSource>(row, "completion_source")?,
@@ -387,6 +388,7 @@ impl Store {
             let clear_lease = !to.is_active();
             tx.execute(
                 "UPDATE tasks SET status = ?2, updated_at = ?3, completed_at = ?4, completion_source = ?5, blocked_reason = ?6,
+                    blocker_kind = CASE WHEN ?2 = 'blocked' THEN blocker_kind ELSE NULL END,
                     lease_owner = CASE WHEN ?7 THEN NULL ELSE lease_owner END,
                     lease_expires_at = CASE WHEN ?7 THEN NULL ELSE lease_expires_at END,
                     not_before = CASE WHEN ?2 = 'pending' THEN NULL ELSE not_before END,
@@ -408,6 +410,14 @@ impl Store {
             Ok(())
         })?;
         self.task(id)
+    }
+
+    pub fn set_blocker_kind(&mut self, id: i64, kind: Option<BlockerKind>) -> StoreResult<()> {
+        self.conn().execute(
+            "UPDATE tasks SET blocker_kind = ?2 WHERE id = ?1",
+            params![id, kind.map(|kind| kind.as_str())],
+        )?;
+        Ok(())
     }
 
     pub fn acquire_lease(

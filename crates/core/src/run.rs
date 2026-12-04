@@ -27,6 +27,7 @@ string_enum! {
         ProviderUnavailable => "provider_unavailable",
         UsageLimit => "usage_limit",
         AuthenticationRequired => "authentication_required",
+        EnvironmentBlocked => "environment_blocked",
         PermissionRequired => "permission_required",
         Crashed => "crashed",
         Error => "error",

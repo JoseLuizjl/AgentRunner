@@ -141,6 +141,7 @@ mod tests {
             continuations: 0,
             not_before: None,
             blocked_reason: None,
+            blocker_kind: None,
             lease_owner: None,
             lease_expires_at: None,
             completion_source: None,

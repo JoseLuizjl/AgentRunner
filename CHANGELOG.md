@@ -8,6 +8,9 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 
 - Isolated runs no longer create `agent-runner/*` branches. Verified tasks are committed to one branch named after the repository's conventions (or `--branch NAME`), and unfinished work is kept under hidden `refs/agent-runner/` refs. Changes left in a worktree are saved before it is reused.
 
+- Build and test gates are skipped when a session changed only documentation. Prompts no longer tell the agent to run every gate itself; Agent Runner runs them after the session.
+- Blocked tasks record a blocker kind. Blockers caused by the agent's own environment are checked by running verification outside the agent, blocked sessions that changed files count as progress, and a run stops after two tasks in a row hit the same environment blocker.
+
 ### Added
 
 - Project registry: workspaces, marker-based project discovery, nested repository and worktree grouping, documentation and agent instruction indexing.
