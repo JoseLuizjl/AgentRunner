@@ -54,6 +54,7 @@ pub fn drive_options(
         wait_for_limits: !execution.is_some_and(|args| args.no_wait),
         fallback_providers: config.runs.fallback_providers.clone(),
         max_usage_limit_waits: config.runs.max_usage_limit_waits,
+        context: config.runs.context,
         workflow_instructions,
         ..DriveOptions::default()
     }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { TaskRow } from "./api";
+import { parseKeys, parseLines, runSentence, statusActions } from "./actions";
+import type { ActiveRun, TaskRow } from "./api";
 import { compactNumber, projectsSentence, relative } from "./format";
 import { href, parseRoute } from "./hooks";
 import { parseBlocks, safeHref } from "./markdown";
@@ -123,5 +124,27 @@ describe("overview facts", () => {
     expect(eventState("task.completed")).toBe("completed");
     expect(eventState("task.blocked")).toBe("failed");
     expect(eventState("task.continued")).toBe("waiting");
+  });
+});
+
+describe("dashboard actions", () => {
+  it("offers only status changes that don't race with an agent", () => {
+    expect(statusActions("running", false)).toEqual([]);
+    expect(statusActions("pending", true)).toEqual([]);
+    expect(statusActions("pending", false)).toEqual(["block", "cancel"]);
+    expect(statusActions("blocked", false)).toEqual(["reopen", "cancel"]);
+    expect(statusActions("completed", false)).toEqual(["reopen"]);
+  });
+
+  it("parses form lists", () => {
+    expect(parseLines("one\n\n two \r\nthree")).toEqual(["one", "two", "three"]);
+    expect(parseKeys("hel-3, HEL-4  hel-5")).toEqual(["HEL-3", "HEL-4", "HEL-5"]);
+  });
+
+  it("describes runs in plain words", () => {
+    const run: ActiveRun = { id: "r", status: "running", provider: "codex", workflow: "run", target_branch: null, tasks_completed: 0, wait_reason: null, resume_at: null, stop_requested: false, pause_requested: false, started_at: new Date().toISOString() };
+    expect(runSentence({ ...run, stop_requested: true })).toBe("Stopping after the current session");
+    expect(runSentence({ ...run, status: "waiting", wait_reason: "usage limit" })).toBe("usage limit");
+    expect(runSentence({ ...run, status: "paused" })).toBe("Paused");
   });
 });

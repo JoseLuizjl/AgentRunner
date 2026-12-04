@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
-import { ApiError, type SessionEvent, api } from "./api";
+import { ApiError, type SessionEvent, api, send } from "./api";
 
 export type Route =
   | { view: "projects" }
@@ -186,4 +186,33 @@ export function useApi<T>(path: string | null): Loadable<T> {
     };
   }, [path, version]);
   return { data, error, loading, reload };
+}
+
+export interface Action {
+  run: <T>(method: "POST" | "PATCH", path: string, body: unknown) => Promise<T | null>;
+  pending: boolean;
+  error: string | null;
+  clear: () => void;
+}
+
+/** Sends a change and refreshes every view on success; failures are kept for display. */
+export function useAction(): Action {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = useCallback(async <T,>(method: "POST" | "PATCH", path: string, body: unknown): Promise<T | null> => {
+    setPending(true);
+    setError(null);
+    try {
+      const result = await send<T>(method, path, body);
+      notifyListeners();
+      return result;
+    } catch (failure: unknown) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+      return null;
+    } finally {
+      setPending(false);
+    }
+  }, []);
+  const clear = useCallback(() => setError(null), []);
+  return { run, pending, error, clear };
 }

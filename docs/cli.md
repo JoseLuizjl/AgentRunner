@@ -91,7 +91,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `memory search \| list \| show \| forget \| stale [--clear] \| prune [--older-than-days] \| export [-o]` | |
 | `context search <query>` | References across memories, documents and tasks. |
 | `context get <reference>` | Expand `memory:12`, `doc:README.md`, `task:AR-3` or `checkpoint:4`. |
-| `context show [task] [--budget N]` | The packet an agent would receive, with sources and omissions. |
+| `context show [task] [--budget N] [--level minimal\|standard]` | The packet an agent would receive, with sources and omissions. |
 | `context handoff` | Compact state summary for a new session. |
 
 ## Repositories and integrations

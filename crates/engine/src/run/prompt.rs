@@ -22,7 +22,7 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "You are working on the project \"{}\" through Agent Runner, which tracks tasks, verification and progress outside this session.\n",
+        "Agent Runner started this session for one task in \"{}\". Work the way you normally would in this repository; its own instructions and conventions apply.\n",
         inputs.project.name
     );
     let _ = writeln!(out, "## Task {}: {}\n", task.key, task.title);
@@ -54,8 +54,10 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
     if let Some(instructions) = inputs.workflow_instructions {
         let _ = writeln!(out, "### Workflow\n\n{}\n", instructions.trim());
     }
-    let _ = writeln!(out, "## Context\n\n{}", inputs.packet.render());
-    let _ = writeln!(out, "## How this task is evaluated\n");
+    if !inputs.packet.sections.is_empty() {
+        let _ = writeln!(out, "## Context\n\n{}", inputs.packet.render());
+    }
+    let _ = writeln!(out, "## Checks\n");
     if inputs.gates.is_empty() {
         let _ = writeln!(
             out,
@@ -120,7 +122,7 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
     let _ = writeln!(out, "```");
     let _ = writeln!(
         out,
-        "\nUse \"partial\" when you made real progress but cannot finish in this session (for example when you are running out of context or time); summarize what is done and what remains. Agent Runner continues the task in a new session from the current state of the repository."
+        "\nUse \"partial\" when you made progress but can't finish in this session; Agent Runner continues in a new session from the current state of the repository."
     );
     out
 }

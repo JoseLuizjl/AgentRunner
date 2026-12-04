@@ -2,7 +2,8 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 
 import type { TaskRow } from "../api";
-import { CliAction, CliCommand, Failure, Loading, PageHead, Section, Tabs } from "../components";
+import { NewTaskButton, TaskControls } from "../actions";
+import { CliCommand, Failure, Loading, PageHead, Section, Tabs } from "../components";
 import { duration, plural, priorityLabel, relative, titleCase } from "../format";
 import { href, useApi } from "../hooks";
 import { Icons, ProviderBadge, StatusIcon } from "../icons";
@@ -171,7 +172,7 @@ export function TasksView({ slug, item }: { slug: string; item?: string }) {
   const visibleTodo = expanded ? groups.todo : groups.todo.slice(0, 8);
   return (
     <div className={mode === "board" ? "page board-page" : "page"}>
-      <PageHead title="Tasks" lede={lede} action={<CliAction label="New task" command={`agent-runner -p ${slug} task add "<title>" -a "<acceptance criterion>"`} explanation="Create tasks from the terminal. Dependencies, priorities and acceptance criteria are options of the same command." />} />
+      <PageHead title="Tasks" lede={lede} action={<NewTaskButton slug={slug} />} />
       <Tabs value={mode} onChange={setMode} options={[{ value: "list", label: "List" }, { value: "board", label: "Board" }]} />
       <Toolbar>
         <label className="input">
@@ -225,7 +226,7 @@ export function TasksView({ slug, item }: { slug: string; item?: string }) {
 }
 
 interface TaskView {
-  task: TaskRow & { description: string | null; acceptance_criteria: string[]; source_refs: string[] };
+  task: TaskRow & { description: string | null; acceptance_criteria: string[]; source_refs: string[]; lease_owner: string | null };
   readiness: { state: string };
   dependencies: { key: string; title: string; status: string }[];
   dependents: { key: string; title: string; status: string }[];
@@ -246,6 +247,7 @@ function TaskDetail({ slug, taskKey }: { slug: string; taskKey: string }) {
         <Icons.back /> Tasks
       </a>
       <PageHead title={task.title} lede={`${task.key} · ${titleCase(data.readiness.state === "not_schedulable" ? task.status : data.readiness.state)} · ${priorityLabel(task.priority)} · attempt ${task.attempts} of ${task.max_attempts}`} />
+      <TaskControls key={`${task.key}-${task.updated_at}`} slug={slug} task={task} />
       {task.blocked_reason ? <p className="tone-blocked">{task.blocked_reason}</p> : null}
       {task.description ? <p>{task.description}</p> : null}
       {task.acceptance_criteria.length > 0 ? (

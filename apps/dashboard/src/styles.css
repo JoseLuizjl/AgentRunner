@@ -318,3 +318,27 @@ progress::-moz-progress-bar { background: var(--accent); border-radius: 2px; }
 }
 
 .hidden { display: none; }
+
+.dialog {
+  width: min(560px, 92vw); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px;
+  background: var(--raised); color: var(--text);
+}
+.dialog::backdrop { background: rgba(0, 0, 0, 0.3); }
+.dialog h2 { margin-bottom: 14px; }
+.form { display: flex; flex-direction: column; gap: 12px; }
+.form.panel { border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin: 12px 0; background: var(--raised); }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
+.field input, .field textarea, .field select {
+  font: inherit; font-size: 14px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px;
+}
+.field textarea { resize: vertical; }
+.field input:focus-visible, .field textarea:focus-visible, .field select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.field-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.field.grow { flex: 1 1 220px; }
+.form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.form-error { margin: 0; color: var(--blocked); font-size: 13px; }
+.task-controls { margin: -8px 0 16px; }
+.task-controls .toolbar { margin-bottom: 0; }
+.confirm { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; flex: none; }
+.button.danger { background: var(--blocked); border-color: var(--blocked); color: var(--bg); }
+.button:disabled { opacity: 0.55; cursor: default; filter: none; }

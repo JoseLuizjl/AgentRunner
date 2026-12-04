@@ -107,7 +107,13 @@ async fn rejects_foreign_hosts_missing_tokens_and_writes() {
         ))
         .await
         .expect("call");
-    assert_eq!(write.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(write.status(), StatusCode::FORBIDDEN);
+    let page_write = app
+        .clone()
+        .oneshot(request(Method::POST, "/", &host, Some(TOKEN)))
+        .await
+        .expect("call");
+    assert_eq!(page_write.status(), StatusCode::METHOD_NOT_ALLOWED);
     let exchange = app
         .clone()
         .oneshot(request(
@@ -329,4 +335,177 @@ async fn session_events_are_paged_after_the_last_seen_id() {
         .await
         .expect("call");
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+}
+
+fn change(
+    method: Method,
+    uri: &str,
+    body: serde_json::Value,
+    origin: Option<&str>,
+) -> Request<Body> {
+    let host = format!("127.0.0.1:{PORT}");
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, &host)
+        .header(header::COOKIE, format!("agent_runner_session={TOKEN}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-agent-runner-request", "1");
+    if let Some(origin) = origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    builder.body(Body::from(body.to_string())).expect("request")
+}
+
+#[tokio::test]
+async fn dashboard_changes_follow_the_same_rules_as_the_cli() {
+    let (_dir, state) = setup();
+    let database = state.database.clone();
+    let app = router(state);
+    let own = format!("http://127.0.0.1:{PORT}");
+
+    let foreign = app
+        .clone()
+        .oneshot(change(
+            Method::POST,
+            "/api/v1/projects/demo/tasks",
+            serde_json::json!({ "title": "Sneaky" }),
+            Some("http://attacker.example"),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(foreign.status(), StatusCode::FORBIDDEN);
+
+    let created = app
+        .clone()
+        .oneshot(change(
+            Method::POST,
+            "/api/v1/projects/demo/tasks",
+            serde_json::json!({ "title": "Show prices", "priority": "high", "acceptance_criteria": ["Prices use the store currency", " "], "depends_on": ["DEM-1"] }),
+            Some(&own),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(created.status(), StatusCode::OK);
+    let created = json(created).await;
+    let key = created["task"]["key"].as_str().expect("key").to_string();
+    assert_eq!(created["task"]["priority"], "high");
+    assert_eq!(
+        created["task"]["acceptance_criteria"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+
+    let edited = app
+        .clone()
+        .oneshot(change(
+            Method::PATCH,
+            &format!("/api/v1/projects/demo/tasks/{key}"),
+            serde_json::json!({ "title": "Show prices in the store currency" }),
+            Some(&own),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(
+        json(edited).await["task"]["title"],
+        "Show prices in the store currency"
+    );
+
+    let status = |body: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            app.oneshot(change(
+                Method::POST,
+                "/api/v1/projects/demo/tasks/DEM-2/status",
+                body,
+                Some(&format!("http://127.0.0.1:{PORT}")),
+            ))
+            .await
+            .expect("call")
+            .status()
+        }
+    };
+    assert_eq!(
+        status(serde_json::json!({ "status": "blocked" })).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status(serde_json::json!({ "status": "completed" })).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status(serde_json::json!({ "status": "blocked", "reason": "Waiting for pricing" })).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status(serde_json::json!({ "status": "pending" })).await,
+        StatusCode::OK
+    );
+
+    let mut store = Store::open(&database).expect("store");
+    let project = store.find_project("demo").expect("project");
+    let dependent = store.task_by_key(project.id, "DEM-2").expect("task");
+    let expiry = chrono::Utc::now() + chrono::Duration::hours(1);
+    assert!(
+        store
+            .acquire_lease(dependent.id, "run-1", expiry, None)
+            .expect("lease")
+    );
+    assert_eq!(
+        status(serde_json::json!({ "status": "cancelled" })).await,
+        StatusCode::CONFLICT
+    );
+
+    let run = store
+        .create_run(&agent_runner_store::NewRun {
+            project_id: project.id,
+            provider: "codex".into(),
+            workflow: "run".into(),
+            scope: Default::default(),
+            budget: agent_runner_core::RunBudget {
+                max_iterations: None,
+                max_tasks: None,
+                max_minutes: None,
+                max_consecutive_no_progress: 3,
+                session_timeout_minutes: 90,
+            },
+            allow_provider_fallback: false,
+            status: agent_runner_core::RunStatus::Waiting,
+        })
+        .expect("run");
+    let details = json(
+        app.clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects/demo",
+                &format!("127.0.0.1:{PORT}"),
+                Some(TOKEN),
+            ))
+            .await
+            .expect("call"),
+    )
+    .await;
+    assert_eq!(details["runs"][0]["id"], run.id.as_str());
+    let stopped = app
+        .clone()
+        .oneshot(change(
+            Method::POST,
+            &format!("/api/v1/runs/{}/stop", run.id),
+            serde_json::json!({}),
+            Some(&own),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(json(stopped).await["run"]["status"], "stopped");
+    let again = app
+        .oneshot(change(
+            Method::POST,
+            &format!("/api/v1/runs/{}/stop", run.id),
+            serde_json::json!({}),
+            Some(&own),
+        ))
+        .await
+        .expect("call");
+    assert_eq!(again.status(), StatusCode::CONFLICT);
 }

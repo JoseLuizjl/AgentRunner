@@ -4,7 +4,7 @@ mod supervisor;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agent_runner_config::{AppPaths, ProjectConfig, VerificationCommand};
+use agent_runner_config::{AppPaths, ContextLevel, ProjectConfig, VerificationCommand};
 use agent_runner_core::text::{excerpt, normalized_hash, redact_secrets};
 use agent_runner_core::{
     BlockerKind, Checkpoint, CompletionSource, ExitReason, MemoryKind, Project, Provenance, Run,
@@ -50,6 +50,7 @@ pub struct DriveOptions {
     pub fallback_providers: Vec<String>,
     pub max_usage_limit_waits: u32,
     pub context_budget_tokens: usize,
+    pub context: ContextLevel,
     pub workflow_instructions: Option<String>,
     pub retry_base: chrono::Duration,
 }
@@ -62,6 +63,7 @@ impl Default for DriveOptions {
             fallback_providers: Vec::new(),
             max_usage_limit_waits: 6,
             context_budget_tokens: DEFAULT_BUDGET_TOKENS,
+            context: ContextLevel::Standard,
             workflow_instructions: None,
             retry_base: chrono::Duration::seconds(30),
         }
@@ -1389,8 +1391,13 @@ fn run_task(
     let workspace = Workspace::for_task(engine.store, project, root, task)?;
     let task = engine.store.task(task.id)?;
     let attempt = task.attempts + 1;
-    let packet =
-        context::build_packet(engine.store, project, &task, options.context_budget_tokens)?;
+    let packet = context::build_packet(
+        engine.store,
+        project,
+        &task,
+        options.context_budget_tokens,
+        config.execution.context.unwrap_or(options.context),
+    )?;
     let continuation = continuation_brief(engine.store, project, &task)?;
     let prompt = build_task_prompt(&PromptInputs {
         continuation: continuation.as_deref(),
