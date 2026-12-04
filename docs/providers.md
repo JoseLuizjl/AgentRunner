@@ -48,6 +48,16 @@ args = ["--yes-always", "--message-file", "{prompt_file}"]
 
 `{prompt_file}`, `{prompt}` and `{cwd}` are replaced in `args`; without a prompt placeholder the prompt goes to standard input. The exit code decides success and the last lines of output are treated as the final message. Command providers have no event stream, usage reporting or session resume. Have the agent print an `agent-runner-result` block (below) so blocked and partial work is reported accurately.
 
+## Instruction files
+
+Agent Runner doesn't copy instruction files into prompts. Each provider reads its own, following its documented rules, and a task prompt names only the instruction files the provider won't read itself, so the agent can open the ones that apply. Sessions start at the project root (or the same place in a worktree).
+
+- Claude Code reads `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` and `.claude/rules/*.md` at the root when it starts, and the ones in a subdirectory when it works there. It reads `AGENTS.md` instead only when there is no `CLAUDE.md` or `CLAUDE.local.md` (version 2.1.277 or later), and an `@AGENTS.md` import in `CLAUDE.md` loads both. The `instructionFiles` setting in `~/.claude/settings.json` changes this and is taken into account.
+- Codex reads `AGENTS.override.md`, or else `AGENTS.md`, at the project root, plus any `project_doc_fallback_filenames`, up to `project_doc_max_bytes` (32 KiB by default). Files in subdirectories aren't read because it starts at the root.
+- Antigravity reads `GEMINI.md` and `AGENTS.md` at the workspace root. Its documentation doesn't cover nested files, so they are shown as undocumented.
+
+Files with identical content are marked, and only the first is named in prompts. `agent-runner context instructions --provider NAME` and the Instructions tab under Knowledge in the dashboard show the result for a project, along with the user-level files the provider reads in every project (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`).
+
 ## Capabilities
 
 | Capability | Claude Code | Codex | Antigravity | Command |

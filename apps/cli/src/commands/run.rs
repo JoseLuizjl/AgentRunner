@@ -4,6 +4,7 @@ use agent_runner_engine::organizer::{self, TaskInput};
 use agent_runner_engine::run::{self, DriveOptions, Engine, Notice, RunRequest};
 use agent_runner_engine::workflows::{DesignMode, Mode};
 use agent_runner_providers::AgentExecutor;
+use agent_runner_providers::instructions::InstructionSettings;
 use agent_runner_store::{NewTask, TaskFilter};
 use serde_json::json;
 
@@ -55,6 +56,7 @@ pub fn drive_options(
         fallback_providers: config.runs.fallback_providers.clone(),
         max_usage_limit_waits: config.runs.max_usage_limit_waits,
         context: config.runs.context,
+        instruction_settings: InstructionSettings::from_environment(),
         workflow_instructions,
         ..DriveOptions::default()
     }

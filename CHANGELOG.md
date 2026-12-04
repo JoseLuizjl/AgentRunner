@@ -17,6 +17,8 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 - Codex sessions can call Agent Runner's MCP tools when an `agent-runner mcp serve` server is configured in Codex (session-only approval override). `doctor` explains Codex sandbox settings that block credentials or network access inside sessions.
 - Task prompts are shorter and no longer describe the project or repeat other tasks' blockers and checkpoints, which led agents to report the same blocker for unrelated tasks. `runs.context` (or `[execution] context` per project) set to `minimal` leaves out everything except earlier attempts and source references.
 
+- Task prompts name only the instruction files the provider doesn't read on its own, following Claude Code's, Codex's and Antigravity's documented loading rules, instead of listing every one. `context instructions` and the dashboard's Knowledge > Instructions tab show which files each provider reads, and discovery now finds `AGENTS.override.md`, `.claude/CLAUDE.md` and `.claude/rules/*.md`.
+
 - The task board and roadmap no longer break on long titles or blocker messages or push the page wider than the window. Board cards show priority, milestone, labels and the blocker; the roadmap puts details under each title and can be filtered, expanded or collapsed, and marks the critical path. Tasks can be sorted by priority, update time or key.
 
 ### Added

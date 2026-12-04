@@ -7,6 +7,7 @@ use agent_runner_store::Store;
 use serde::Serialize;
 
 use crate::EngineResult;
+use crate::instructions::{ProviderInstructions, instruction_entries, prompt_pointer};
 
 pub const DEFAULT_BUDGET_TOKENS: usize = 6_000;
 
@@ -77,21 +78,33 @@ pub fn build_packet(
     task: &Task,
     budget_tokens: usize,
     level: ContextLevel,
+    provider: Option<ProviderInstructions<'_>>,
 ) -> EngineResult<ContextPacket> {
     let mut candidates: Vec<ContextSection> = Vec::new();
     let standard = level == ContextLevel::Standard;
 
-    let instructions = if standard {
-        store.list_documents(project.id, Some(DocumentKind::Instructions))?
-    } else {
-        Vec::new()
+    // With a known provider, only files it won't read itself are named; otherwise all of them.
+    let pointer = match (standard, provider) {
+        (false, _) => None,
+        (true, Some(provider)) => prompt_pointer(&instruction_entries(store, project, provider)?),
+        (true, None) => {
+            let paths: Vec<String> = store
+                .list_documents(project.id, Some(DocumentKind::Instructions))?
+                .into_iter()
+                .map(|doc| doc.path)
+                .collect();
+            (!paths.is_empty()).then(|| {
+                (
+                    format!(
+                        "Follow the repository's agent instructions. Your tool may already load some of them automatically: {}",
+                        paths.join(", ")
+                    ),
+                    paths,
+                )
+            })
+        }
     };
-    if !instructions.is_empty() {
-        let paths: Vec<String> = instructions.iter().map(|doc| doc.path.clone()).collect();
-        let body = format!(
-            "Follow the repository's agent instructions. Your tool may already load some of them automatically: {}",
-            paths.join(", ")
-        );
+    if let Some((body, paths)) = pointer {
         candidates.extend(section("Project instructions", body, paths, true));
     }
 
@@ -258,18 +271,18 @@ mod tests {
                 task_id: None,
             })
             .expect("memory");
-        let packet =
-            build_packet(&store, &project, &task, 6_000, ContextLevel::Standard).expect("packet");
+        let packet = build_packet(&store, &project, &task, 6_000, ContextLevel::Standard, None)
+            .expect("packet");
         let titles: Vec<&str> = packet.sections.iter().map(|s| s.title.as_str()).collect();
         assert!(titles.contains(&"Previous attempts"));
         assert!(titles.contains(&"Relevant project memory"));
         assert!(packet.render().contains("expected 3 got 2"));
-        let tight =
-            build_packet(&store, &project, &task, 60, ContextLevel::Standard).expect("packet");
+        let tight = build_packet(&store, &project, &task, 60, ContextLevel::Standard, None)
+            .expect("packet");
         assert!(tight.total_tokens <= 120);
         assert!(!tight.omitted.is_empty());
-        let minimal =
-            build_packet(&store, &project, &task, 6_000, ContextLevel::Minimal).expect("packet");
+        let minimal = build_packet(&store, &project, &task, 6_000, ContextLevel::Minimal, None)
+            .expect("packet");
         let titles: Vec<&str> = minimal.sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(titles, vec!["Previous attempts"]);
     }
@@ -301,12 +314,80 @@ mod tests {
                 task_id: Some(first.id),
             })
             .expect("memory");
-        let packet =
-            build_packet(&store, &project, &second, 6_000, ContextLevel::Standard).expect("packet");
+        let packet = build_packet(
+            &store,
+            &project,
+            &second,
+            6_000,
+            ContextLevel::Standard,
+            None,
+        )
+        .expect("packet");
         assert!(
             !packet.render().contains("Credential Manager"),
             "{}",
             packet.render()
+        );
+    }
+}
+
+#[cfg(test)]
+mod instruction_tests {
+    use agent_runner_config::ContextLevel;
+    use agent_runner_providers::instructions::InstructionSettings;
+    use agent_runner_store::{NewProject, NewTask, Store};
+
+    use super::build_packet;
+    use crate::instructions::ProviderInstructions;
+
+    #[test]
+    fn prompts_name_only_instruction_files_the_provider_skips() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("AGENTS.md"), "Use the shared conventions.").expect("write");
+        std::fs::write(dir.path().join("CLAUDE.md"), "@AGENTS.md\n").expect("write");
+        let mut store = Store::open_in_memory().expect("store");
+        let project = store
+            .insert_project(&NewProject {
+                name: "Ctx".into(),
+                root_path: dir.path().to_string_lossy().to_string(),
+                ..NewProject::default()
+            })
+            .expect("project");
+        crate::registry::refresh_project(&mut store, &project).expect("refresh");
+        let task = store
+            .create_task(project.id, &NewTask::titled("Add totals"))
+            .expect("task");
+        let settings = InstructionSettings::default();
+        let with = |provider: &str| {
+            build_packet(
+                &store,
+                &project,
+                &task,
+                6_000,
+                ContextLevel::Standard,
+                Some(ProviderInstructions {
+                    provider,
+                    settings: &settings,
+                }),
+            )
+            .expect("packet")
+        };
+        let codex = with("codex");
+        let section = codex
+            .sections
+            .iter()
+            .find(|section| section.title == "Project instructions")
+            .expect("codex doesn't read CLAUDE.md");
+        assert_eq!(section.sources, vec!["CLAUDE.md".to_string()]);
+        // Claude Code reads CLAUDE.md, which imports AGENTS.md: nothing to point to.
+        let claude = with("claude");
+        assert!(
+            claude
+                .sections
+                .iter()
+                .all(|section| section.title != "Project instructions"),
+            "{:?}",
+            claude.sections
         );
     }
 }

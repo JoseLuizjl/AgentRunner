@@ -25,7 +25,7 @@ impl Codex {
     }
 }
 
-fn codex_config_text() -> Option<String> {
+pub(crate) fn codex_config_text() -> Option<String> {
     let home = std::env::var_os("CODEX_HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)

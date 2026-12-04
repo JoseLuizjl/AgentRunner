@@ -870,6 +870,18 @@ pub enum ContextCommand {
             help = "Context level; defaults to the project's or runs.context"
         )]
         level: Option<String>,
+        #[arg(
+            long,
+            help = "Provider whose own instruction loading to account for; defaults to default_provider"
+        )]
+        provider: Option<String>,
+    },
+    #[command(
+        about = "Show which instruction files a provider reads on its own and what Agent Runner adds"
+    )]
+    Instructions {
+        #[arg(long, help = "Provider to check; defaults to default_provider")]
+        provider: Option<String>,
     },
     #[command(about = "Search memories, documents and tasks; returns references to expand")]
     Search {
