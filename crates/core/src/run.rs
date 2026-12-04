@@ -96,6 +96,9 @@ pub struct RunScope {
     pub labels: Vec<String>,
     #[serde(default)]
     pub worktree_slot: Option<u32>,
+    /// Branch that receives verified work from isolated runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
 }
 
 impl RunScope {

@@ -294,7 +294,9 @@ pub fn start(app: &mut App, args: StartArgs) -> CliResult {
         task_keys: args.tasks.iter().map(|k| k.to_ascii_uppercase()).collect(),
         milestone_key: args.milestone.clone(),
         labels: args.labels.clone(),
-        worktree_slot: (args.isolate || args.parallel.is_some()).then_some(1),
+        worktree_slot: (args.isolate || args.parallel.is_some() || args.branch.is_some())
+            .then_some(1),
+        target_branch: args.branch.clone(),
     };
     let next = organizer::next_task(app.store()?, &project, &scope)?;
     if next.task.is_none() && next.next_wake.is_none() {
@@ -317,6 +319,14 @@ pub fn start(app: &mut App, args: StartArgs) -> CliResult {
         workflow: "default".into(),
         allow_provider_fallback: args.fallback || app.config.runs.allow_provider_fallback,
     };
+    let mut request = request;
+    if request.scope.worktree_slot.is_some() && request.scope.target_branch.is_none() {
+        request.scope.target_branch = Some(run::resolve_target_branch(
+            app.store()?,
+            &project,
+            &request.scope,
+        )?);
+    }
     if let Some(count) = args.parallel {
         let mut started = Vec::new();
         for slot in 1..=count {
@@ -333,11 +343,11 @@ pub fn start(app: &mut App, args: StartArgs) -> CliResult {
                 .collect();
             format!(
                 "{} {count} isolated runs in the background with {}: {}.
-Verified tasks are merged into {}; follow them with `agent-runner status`.",
+Verified tasks are committed to {}; follow them with `agent-runner status`.",
                 style.green("Started"),
                 request.provider,
                 ids.join(", "),
-                agent_runner_engine::isolation::INTEGRATION_BRANCH
+                request.scope.target_branch.as_deref().unwrap_or_default()
             )
         });
         return Ok(());

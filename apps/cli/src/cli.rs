@@ -680,9 +680,15 @@ pub struct StartArgs {
     pub queue: bool,
     #[arg(
         long,
-        help = "Work in Agent Runner's own git worktree and merge verified tasks into agent-runner/integration"
+        help = "Work in Agent Runner's own git worktree and commit verified tasks to a branch named after the repository's conventions"
     )]
     pub isolate: bool,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Branch that receives verified work from an isolated run (implies --isolate; created from HEAD if missing)"
+    )]
+    pub branch: Option<String>,
     #[arg(
         long,
         value_name = "N",

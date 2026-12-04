@@ -4,6 +4,10 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 
 ## [Unreleased]
 
+### Changed
+
+- Isolated runs no longer create `agent-runner/*` branches. Verified tasks are committed to one branch named after the repository's conventions (or `--branch NAME`), and unfinished work is kept under hidden `refs/agent-runner/` refs. Changes left in a worktree are saved before it is reused.
+
 ### Added
 
 - Project registry: workspaces, marker-based project discovery, nested repository and worktree grouping, documentation and agent instruction indexing.

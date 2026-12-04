@@ -208,6 +208,33 @@ pub fn retry_cooldown(base: chrono::Duration, attempts: u32) -> chrono::Duration
     scaled.min(chrono::Duration::minutes(10))
 }
 
+/// Chooses the branch an isolated run integrates into, named after the run's scope and the
+/// repository's branch conventions.
+pub fn resolve_target_branch(
+    store: &Store,
+    project: &Project,
+    scope: &RunScope,
+) -> EngineResult<String> {
+    if let Some(branch) = &scope.target_branch {
+        return Ok(branch.clone());
+    }
+    let (kind, title) = if let Some(key) = &scope.milestone_key {
+        let milestone = store.milestone_by_key(project.id, key)?;
+        ("feat", milestone.title)
+    } else if let [key] = scope.task_keys.as_slice() {
+        let task = store.task_by_key(project.id, key)?;
+        (commit_prefix(task.kind), task.title)
+    } else {
+        ("feat", format!("{} roadmap", project.slug))
+    };
+    let earlier: Vec<String> = store
+        .list_runs(Some(project.id), &[], usize::MAX)?
+        .into_iter()
+        .filter_map(|run| run.scope.target_branch)
+        .collect();
+    isolation::choose_target_branch(project, kind, &title, &earlier)
+}
+
 fn commit_prefix(kind: TaskKind) -> &'static str {
     match kind {
         TaskKind::Bug => "fix",
@@ -330,6 +357,23 @@ pub fn drive(engine: &mut Engine<'_>, run_id: &str, options: &DriveOptions) -> E
                 Ok(guard) => {
                     let mut scope = run.scope.clone();
                     scope.worktree_slot = Some(guard.slot);
+                    match resolve_target_branch(engine.store, &project, &scope) {
+                        Ok(branch) => scope.target_branch = Some(branch),
+                        Err(error) => {
+                            drop(guard);
+                            drop(supervisor);
+                            engine.store.release_leases_owned_by(&run_id)?;
+                            let finished = engine.store.finish_run(
+                                &run_id,
+                                RunStatus::Failed,
+                                ExitReason::Error,
+                            )?;
+                            (engine.notify)(&Notice::Info {
+                                message: format!("could not choose a branch for the run: {error}"),
+                            });
+                            return Ok(finished);
+                        }
+                    }
                     engine.store.set_run_scope(&run_id, &scope)?;
                     Some(guard)
                 }
@@ -520,11 +564,15 @@ fn run_loop(
         if let Some(supervisor) = supervisor {
             supervisor.clear_lease();
         }
-        if let Some(slot) = run.scope.worktree_slot {
+        if let (Some(slot), Some(target)) =
+            (run.scope.worktree_slot, run.scope.target_branch.as_deref())
+        {
             let path = isolation::slot_path(engine.paths, project, slot);
             if path.exists()
                 && let Err(error) = isolation::park(
                     &path,
+                    &task,
+                    target,
                     &format!(
                         "wip({}): progress from session {}",
                         task.key,
@@ -539,10 +587,7 @@ fn run_loop(
                     Some(&task),
                     None,
                     "git.commit_failed",
-                    format!(
-                        "could not save {}'s progress on its branch: {error}",
-                        task.key
-                    ),
+                    format!("could not save {}'s progress: {error}", task.key),
                     serde_json::Value::Null,
                 );
             }
@@ -1199,19 +1244,38 @@ fn run_task(
     if let Some(supervisor) = supervisor {
         supervisor.track_lease(task.id, ttl);
     }
-    let slot_root = match run.scope.worktree_slot {
-        Some(slot) => match isolation::prepare_slot(engine.paths, project, slot, task) {
-            Ok(path) => Some(path),
-            Err(error) => {
-                release(engine.store, task, run_id, &error.to_string())?;
-                return Ok(Iteration::Fatal(
-                    RunStatus::Failed,
-                    ExitReason::Error,
-                    format!("could not prepare the isolated worktree: {error}"),
-                ));
+    let slot_root = match (run.scope.worktree_slot, run.scope.target_branch.as_deref()) {
+        (Some(slot), Some(target)) => {
+            match isolation::prepare_slot(engine.paths, project, slot, task, target) {
+                Ok(prepared) => {
+                    if let Some(reference) = &prepared.rescued {
+                        event(
+                            engine.store,
+                            project,
+                            &run.id,
+                            Some(task),
+                            None,
+                            "git.rescued",
+                            format!(
+                                "saved changes left in the isolated worktree to {reference} before starting {}",
+                                task.key
+                            ),
+                            serde_json::json!({ "ref": reference }),
+                        );
+                    }
+                    Some(prepared.path)
+                }
+                Err(error) => {
+                    release(engine.store, task, run_id, &error.to_string())?;
+                    return Ok(Iteration::Fatal(
+                        RunStatus::Failed,
+                        ExitReason::Error,
+                        format!("could not prepare the isolated worktree: {error}"),
+                    ));
+                }
             }
-        },
-        None => None,
+        }
+        _ => None,
     };
     let root = slot_root.as_deref().unwrap_or(project_root);
     let workspace = Workspace::for_task(engine.store, project, root, task)?;
@@ -1775,7 +1839,12 @@ fn run_task(
             task.title.to_lowercase(),
             task.key
         );
-        match isolation::integrate(engine.paths, project, slot, &task, &message)? {
+        let target = run
+            .scope
+            .target_branch
+            .clone()
+            .unwrap_or_else(|| isolation::LEGACY_INTEGRATION_BRANCH.to_string());
+        match isolation::integrate(engine.paths, project, slot, &task, &target, &message)? {
             Integration::Merged(sha) => event(
                 engine.store,
                 project,
@@ -1784,19 +1853,19 @@ fn run_task(
                 Some(&session.id),
                 "git.commit",
                 format!(
-                    "merged {} into {} at {}",
+                    "committed {} to {} at {}",
                     task.key,
-                    isolation::INTEGRATION_BRANCH,
+                    target,
                     &sha[..sha.len().min(10)]
                 ),
-                serde_json::json!({ "sha": sha, "branch": isolation::INTEGRATION_BRANCH }),
+                serde_json::json!({ "sha": sha, "branch": target }),
             ),
             Integration::Conflict(files) => {
                 let reason = format!(
-                    "verified, but merging into {} conflicts in {}; the work is on branch {}",
-                    isolation::INTEGRATION_BRANCH,
+                    "verified, but applying it to {} conflicts in {}; the work is saved at {}",
+                    target,
                     files.join(", "),
-                    isolation::task_branch(&task)
+                    isolation::task_ref(&task)
                 );
                 engine.store.transition_task(
                     task.id,
