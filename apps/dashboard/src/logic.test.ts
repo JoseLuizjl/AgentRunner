@@ -6,7 +6,7 @@ import { compactNumber, projectsSentence, relative } from "./format";
 import { href, parseRoute } from "./hooks";
 import { parseBlocks, safeHref } from "./markdown";
 import { eventState, phaseName, verificationLabel } from "./views/Overview";
-import { loadingLabel, pointerSummary } from "./views/Knowledge";
+import { differenceText, loadingLabel, pointerSummary } from "./views/Knowledge";
 import { roadmapLede, taskDetail } from "./views/Roadmap";
 import { cardDetail, groupOf, matches, sortTasks } from "./views/Tasks";
 
@@ -158,7 +158,7 @@ describe("agent instructions", () => {
     expect(loadingLabel("undocumented")).toBe("Undocumented");
   });
   it("explains why Agent Runner adds nothing", () => {
-    const report = { provider: "codex", context: "standard" as const, files: [file], user_files: [], prompt_pointer: null };
+    const report = { provider: "codex", context: "standard" as const, files: [file], skills: [], contributing: [], differences: [], user_files: [], prompt_pointer: null };
     expect(pointerSummary(report)).toContain("reads every instruction file");
     expect(pointerSummary({ ...report, files: [] })).toContain("no instruction files");
     expect(pointerSummary({ ...report, context: "minimal" })).toContain("minimal");
@@ -195,5 +195,12 @@ describe("roadmap summary", () => {
     expect(roadmapLede([{ title: "Orders", tasks: [done] }, { title: "Payments", tasks: [] }])).toBe("Every phase with tasks is complete.");
     expect(roadmapLede([{ title: "Orders", tasks: [done] }])).toBe("Every phase is complete.");
     expect(roadmapLede([{ title: "Orders", tasks: [done, { status: "ready" }] }])).toBe("Now working through Orders.");
+  });
+});
+
+describe("instruction differences", () => {
+  it("names the folder, or the root", () => {
+    expect(differenceText({ directory: "", files: ["AGENTS.md", "CLAUDE.md"] })).toBe("AGENTS.md and CLAUDE.md differ in the project root, so Codex and Claude Code get different instructions there.");
+    expect(differenceText({ directory: "web", files: ["web/AGENTS.md", "web/.claude/CLAUDE.md"] })).toContain("differ in web/,");
   });
 });

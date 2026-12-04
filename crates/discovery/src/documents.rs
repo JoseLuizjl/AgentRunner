@@ -219,6 +219,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finds_claude_and_codex_skills() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        for path in [
+            ".claude/skills/deploy/SKILL.md",
+            ".claude/skills/deep/nested/SKILL.md",
+            ".agents/skills/review/SKILL.md",
+            ".agents/skills/design/tokens/SKILL.md",
+            "web/.claude/skills/storybook/SKILL.md",
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(file, "---\nname: x\n---\nBody").expect("write");
+        }
+        let mut found: Vec<(String, DocumentKind)> = discover_documents(root, &[])
+            .into_iter()
+            .map(|document| (document.relative_path, document.kind))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    ".agents/skills/design/tokens/SKILL.md".into(),
+                    DocumentKind::Skill
+                ),
+                (".agents/skills/review/SKILL.md".into(), DocumentKind::Skill),
+                (
+                    ".claude/skills/deep/nested/SKILL.md".into(),
+                    DocumentKind::Skill
+                ),
+                (".claude/skills/deploy/SKILL.md".into(), DocumentKind::Skill),
+                (
+                    "web/.claude/skills/storybook/SKILL.md".into(),
+                    DocumentKind::Skill
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn classifies_common_documents() {
         let cases = [
             ("README.md", Some(DocumentKind::Readme)),

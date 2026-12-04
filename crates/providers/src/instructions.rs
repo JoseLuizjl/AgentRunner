@@ -145,6 +145,50 @@ pub fn native_loading(
     }
 }
 
+/// Whether a provider finds a project skill on its own. Sessions start at the project root.
+pub fn native_skill_loading(provider: &str, path: &str) -> NativeLoading {
+    let (claude_scope, codex_root) = (
+        path.split_once(".claude/skills/")
+            .filter(|(_, rest)| rest.matches('/').count() == 1)
+            .map(|(before, _)| before.trim_end_matches('/')),
+        path.starts_with(".agents/skills/"),
+    );
+    match provider {
+        "claude" => match claude_scope {
+            Some("") => loaded(
+                path,
+                Loading::AtStart,
+                "Claude Code lists the skill at start and reads it when it uses it",
+            ),
+            Some(dir) => loaded(
+                path,
+                Loading::InDirectory,
+                format!("Claude Code adds the skill once it works on files in {dir}/"),
+            ),
+            None => loaded(
+                path,
+                Loading::NotLoaded,
+                "Claude Code reads skills from .claude/skills/<name>/SKILL.md",
+            ),
+        },
+        "codex" if codex_root => loaded(
+            path,
+            Loading::AtStart,
+            "Codex lists the skill at start and reads it when it uses it",
+        ),
+        "codex" => loaded(
+            path,
+            Loading::NotLoaded,
+            "Codex reads skills from .agents/skills between the working directory and the project root",
+        ),
+        other => loaded(
+            path,
+            Loading::Undocumented,
+            format!("Agent Runner doesn't know how {other} loads skills"),
+        ),
+    }
+}
+
 fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
@@ -333,6 +377,39 @@ fn antigravity(files: &[InstructionFile]) -> Vec<NativeLoading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skills_load_from_each_providers_own_folders() {
+        let state = |provider: &str, path: &str| native_skill_loading(provider, path).loading;
+        assert_eq!(
+            state("claude", ".claude/skills/deploy/SKILL.md"),
+            Loading::AtStart
+        );
+        assert_eq!(
+            state("claude", "web/.claude/skills/ui/SKILL.md"),
+            Loading::InDirectory
+        );
+        assert_eq!(
+            state("claude", ".agents/skills/review/SKILL.md"),
+            Loading::NotLoaded
+        );
+        assert_eq!(
+            state("codex", ".agents/skills/design/tokens/SKILL.md"),
+            Loading::AtStart
+        );
+        assert_eq!(
+            state("codex", "web/.agents/skills/ui/SKILL.md"),
+            Loading::NotLoaded
+        );
+        assert_eq!(
+            state("codex", ".claude/skills/deploy/SKILL.md"),
+            Loading::NotLoaded
+        );
+        assert_eq!(
+            state("antigravity", ".agents/skills/review/SKILL.md"),
+            Loading::Undocumented
+        );
+    }
 
     fn file(path: &str) -> InstructionFile {
         InstructionFile {

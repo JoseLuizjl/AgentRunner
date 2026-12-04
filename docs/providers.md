@@ -58,6 +58,8 @@ Agent Runner doesn't copy instruction files into prompts. Each provider reads it
 
 Files with identical content are marked, and only the first is named in prompts. `agent-runner context instructions --provider NAME` and the Instructions tab under Knowledge in the dashboard show the result for a project, along with the user-level files the provider reads in every project (`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`).
 
+The same view lists the project's skills and whether the provider finds them: Claude Code reads `.claude/skills/<name>/SKILL.md` (at the root when it starts, in a subdirectory once it works there), and Codex reads `.agents/skills/**/SKILL.md` at the root. Both list a skill's name and description at the start and read the rest when they use it. Skills aren't named in prompts. It also lists `CONTRIBUTING` files, which no supported provider reads on its own, and notes folders where `AGENTS.md` and `CLAUDE.md` differ and `CLAUDE.md` doesn't import `AGENTS.md`, since Codex and Claude Code then get different instructions. Agent Runner doesn't decide which of the two is right.
+
 ## Capabilities
 
 | Capability | Claude Code | Codex | Antigravity | Command |
