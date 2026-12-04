@@ -14,7 +14,7 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::Stream;
@@ -106,7 +106,19 @@ pub fn routes() -> Router<ServerState> {
     Router::new()
         .route("/health", get(health))
         .route("/overview", get(overview))
-        .route("/projects/{slug}", get(project))
+        .route("/projects", post(actions::register_project))
+        .route(
+            "/projects/{slug}",
+            get(project).patch(actions::edit_project),
+        )
+        .route(
+            "/projects/{slug}/milestones",
+            post(actions::create_milestone),
+        )
+        .route(
+            "/projects/{slug}/milestones/{key}",
+            patch(actions::edit_milestone),
+        )
         .route(
             "/projects/{slug}/tasks",
             get(tasks).post(actions::create_task),

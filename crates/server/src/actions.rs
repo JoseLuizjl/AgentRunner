@@ -4,7 +4,7 @@
 use agent_runner_core::{Priority, RunStatus, TaskStatus};
 use agent_runner_engine::organizer::{self, TaskInput};
 use agent_runner_providers::provider_names;
-use agent_runner_store::{NewTask, TaskPatch};
+use agent_runner_store::{NewMilestone, NewTask, TaskPatch};
 use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
@@ -325,6 +325,154 @@ pub async fn resume_run(
     })
     .await?;
     launch(launcher, args).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewProjectBody {
+    path: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectEdit {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewMilestoneBody {
+    title: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MilestoneEdit {
+    #[serde(default)]
+    title: Option<String>,
+    /// An empty string removes the description.
+    #[serde(default)]
+    description: Option<String>,
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// Registers a directory as `agent-runner project add` does. Registration reads and indexes the
+/// directory; it never writes into it.
+pub async fn register_project(
+    State(state): State<ServerState>,
+    Json(body): Json<NewProjectBody>,
+) -> ApiResult {
+    let path = std::path::PathBuf::from(body.path.trim());
+    if !path.is_absolute() {
+        return Err(ApiError::bad_request("give the project's absolute path"));
+    }
+    if !path.is_dir() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            format!("{} is not a directory", path.display()),
+        ));
+    }
+    let path = agent_runner_config::normalize_path(&path)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    with_store(&state, move |store| {
+        let outcome = agent_runner_engine::registry::register_project(
+            store,
+            &path,
+            None,
+            non_empty(body.name).as_deref(),
+        )?;
+        Ok(json!(outcome))
+    })
+    .await
+}
+
+pub async fn edit_project(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+    Json(body): Json<ProjectEdit>,
+) -> ApiResult {
+    if body.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+        return Err(ApiError::bad_request("a project needs a name"));
+    }
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let updated = store.update_project_settings(
+            project.id,
+            body.name.as_deref().map(str::trim),
+            body.description.as_deref().map(str::trim),
+            None,
+            None,
+            None,
+        )?;
+        Ok(json!({ "project": updated }))
+    })
+    .await
+}
+
+pub async fn create_milestone(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+    Json(body): Json<NewMilestoneBody>,
+) -> ApiResult {
+    let title = body.title.trim().to_string();
+    if title.is_empty() {
+        return Err(ApiError::bad_request("a milestone needs a title"));
+    }
+    let key = non_empty(body.key);
+    if key.as_deref().is_some_and(|k| {
+        !k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }) {
+        return Err(ApiError::bad_request(
+            "milestone keys use letters, digits, '-' and '_'",
+        ));
+    }
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let milestone = store.create_milestone(
+            project.id,
+            &NewMilestone {
+                title,
+                description: non_empty(body.description),
+                key,
+                source_ref: None,
+            },
+        )?;
+        Ok(json!({ "milestone": milestone }))
+    })
+    .await
+}
+
+pub async fn edit_milestone(
+    State(state): State<ServerState>,
+    UrlPath((slug, key)): UrlPath<(String, String)>,
+    Json(body): Json<MilestoneEdit>,
+) -> ApiResult {
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let milestone = store.milestone_by_key(project.id, &key)?;
+        let updated = store.update_milestone(
+            milestone.id,
+            body.title.as_deref(),
+            body.description.as_deref(),
+        )?;
+        Ok(json!({ "milestone": updated }))
+    })
+    .await
 }
 
 impl ApiError {
