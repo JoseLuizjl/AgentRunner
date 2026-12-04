@@ -25,6 +25,7 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 
 ### Added
 
+- Session pages and `agent-runner session diff` show the changes a task session made, per file, from Git trees recorded when it started and ended.
 - Runs can be started and resumed from the dashboard. The start dialog chooses the agent, the tasks or milestone, a task limit and an isolated worktree, and runs `agent-runner start --detach` with those options.
 - The dashboard can create and edit tasks, mark them blocked, reopen or cancel them, and pause or stop runs. Writes need the session cookie, a custom request header and a same-origin request, and can't change a task an agent holds.
 

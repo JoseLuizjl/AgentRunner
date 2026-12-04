@@ -316,6 +316,52 @@ impl Git {
         }
     }
 
+    /// Changes between two tree or commit ids, such as the working trees recorded at the start and
+    /// end of a session. Fails when either object is no longer in the repository.
+    pub fn diff_trees(&self, from: &str, to: &str, max_bytes: usize) -> GitResult<TreeDiff> {
+        for id in [from, to] {
+            self.raw(&["cat-file", "-e", id])?;
+        }
+        let numstat = self.raw(&["diff", "--numstat", "--no-renames", from, to])?;
+        let files = numstat
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let additions = parts.next()?.parse().ok();
+                let deletions = parts.next()?.parse().ok();
+                let path = parts.next()?.to_string();
+                Some(DiffFile {
+                    path,
+                    additions,
+                    deletions,
+                })
+            })
+            .collect();
+        let text = self.raw(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            from,
+            to,
+        ])?;
+        let truncated = text.len() > max_bytes;
+        let patch = if truncated {
+            let mut cut = max_bytes;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text[..cut].to_string()
+        } else {
+            text
+        };
+        Ok(TreeDiff {
+            files,
+            patch,
+            truncated,
+        })
+    }
+
     pub fn remote_url(&self, name: &str) -> Option<String> {
         self.raw(&["remote", "get-url", name])
             .ok()
@@ -586,6 +632,21 @@ fn parse_log(text: &str) -> Vec<Commit> {
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DiffFile {
+    pub path: String,
+    /// `None` for binary files.
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TreeDiff {
+    pub files: Vec<DiffFile>,
+    pub patch: String,
+    pub truncated: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,7 +697,23 @@ mod tests {
         assert_eq!(git.log(5, None).expect("log")[0].subject, "first");
         assert_eq!(git.branches().expect("branches")[0].name, "main");
         std::fs::write(path.join("staged.txt"), "unrelated").expect("write");
-        assert_ne!(before, git.working_tree_id().expect("changed tree"));
+        let after = git.working_tree_id().expect("changed tree");
+        assert_ne!(before, after);
+        let diff = git.diff_trees(&before, &after, 10_000).expect("diff");
+        assert_eq!(
+            diff.files,
+            vec![DiffFile {
+                path: "staged.txt".into(),
+                additions: Some(1),
+                deletions: Some(0),
+            }]
+        );
+        assert!(diff.patch.contains("+unrelated") && !diff.truncated);
+        assert!(git.diff_trees(&before, &after, 10).expect("diff").truncated);
+        assert!(
+            git.diff_trees(&before, "0123456789abcdef0123456789abcdef01234567", 100)
+                .is_err()
+        );
         assert_eq!(
             git.raw(&["diff", "--cached", "--name-only"])
                 .expect("index")

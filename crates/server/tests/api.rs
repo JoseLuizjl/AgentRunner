@@ -278,6 +278,7 @@ async fn session_events_are_paged_after_the_last_seen_id() {
                 attempt: 1,
                 log_path: None,
                 native_session_id: None,
+                start_tree: None,
             })
             .expect("session");
         for (kind, message) in [
@@ -320,6 +321,20 @@ async fn session_events_are_paged_after_the_last_seen_id() {
     assert_eq!(events[1]["kind"], "agent.command");
     assert_eq!(events[1]["payload"]["exit_code"], 0);
     assert_eq!(all["more"], false);
+    let diff = json(
+        app.clone()
+            .oneshot(get(format!("/api/v1/sessions/{session_id}/diff")))
+            .await
+            .expect("call"),
+    )
+    .await;
+    assert!(
+        diff["unavailable"]
+            .as_str()
+            .is_some_and(|r| r.contains("record")),
+        "sessions without recorded trees explain why: {diff}"
+    );
+    assert_eq!(diff["files"].as_array().map(Vec::len), Some(0));
     let first_id = events[0]["id"].as_i64().expect("id");
     let later = json(
         app.clone()

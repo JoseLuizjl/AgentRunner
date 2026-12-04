@@ -1,5 +1,6 @@
 pub mod bootstrap;
 pub mod context;
+pub mod diff;
 pub mod export;
 pub mod github;
 pub mod instructions;

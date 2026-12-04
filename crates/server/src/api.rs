@@ -131,6 +131,7 @@ pub fn routes() -> Router<ServerState> {
         .route("/sessions", get(sessions))
         .route("/sessions/{id}", get(session))
         .route("/sessions/{id}/events", get(session_events))
+        .route("/sessions/{id}/diff", get(session_diff))
         .route("/activity", get(activity))
         .route("/settings", get(settings))
         .route("/events", get(events))
@@ -655,6 +656,17 @@ async fn session_events(
             store.session_events(&session.id, query.after.unwrap_or(0), SESSION_EVENT_PAGE)?;
         let more = events.len() == SESSION_EVENT_PAGE;
         Ok(json!({ "events": events, "more": more }))
+    })
+    .await
+}
+
+const SESSION_DIFF_BYTES: usize = 512 * 1024;
+
+async fn session_diff(State(state): State<ServerState>, UrlPath(id): UrlPath<String>) -> ApiResult {
+    with_store(&state, move |store| {
+        let session = store.session(&id)?;
+        let diff = agent_runner_engine::diff::session_diff(store, &session, SESSION_DIFF_BYTES)?;
+        Ok(json!(diff))
     })
     .await
 }

@@ -764,6 +764,15 @@ pub enum SessionCommand {
     },
     #[command(about = "Show a session with usage, changes and outcome")]
     Show { id: String },
+    #[command(about = "Show the changes a session made to the working tree")]
+    Diff {
+        id: String,
+        #[arg(
+            long,
+            help = "Only list changed files with added and removed line counts"
+        )]
+        stat: bool,
+    },
     #[command(about = "Print the recorded output of a session")]
     Log {
         id: String,

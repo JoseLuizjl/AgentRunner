@@ -6,6 +6,8 @@ use crate::commands::run::short;
 use crate::error::{CliError, CliResult};
 use crate::output::{relative_time, table};
 
+const DIFF_BYTES: usize = 8 * 1024 * 1024;
+
 /// New input including cache writes; cache reads are shown on their own.
 fn new_input(usage: &agent_runner_core::Usage) -> Option<u64> {
     let parts = [usage.input_tokens, usage.cache_write_tokens];
@@ -141,6 +143,44 @@ pub fn run(app: &mut App, command: SessionCommand) -> CliResult {
                     }
                     lines.join("\n")
                 });
+            Ok(())
+        }
+        SessionCommand::Diff { id, stat } => {
+            let session = app.store()?.session(&id)?;
+            let diff = agent_runner_engine::diff::session_diff(app.store()?, &session, DIFF_BYTES)?;
+            if let Some(reason) = &diff.unavailable {
+                return Err(CliError::not_found(reason.clone()));
+            }
+            app.out.emit(&json!(diff), |style| {
+                if diff.files.is_empty() {
+                    return "The session didn't change any files.".to_string();
+                }
+                let count = |value: Option<u64>| value.map_or("-".to_string(), |v| v.to_string());
+                let mut lines: Vec<String> = diff
+                    .files
+                    .iter()
+                    .map(|file| {
+                        format!(
+                            "{} {}  {}",
+                            style.green(&format!("{:>6}", format!("+{}", count(file.additions)))),
+                            style.red(&format!("{:>6}", format!("-{}", count(file.deletions)))),
+                            file.path
+                        )
+                    })
+                    .collect();
+                if !stat {
+                    lines.push(String::new());
+                    lines.push(diff.patch.trim_end().to_string());
+                    if diff.truncated {
+                        lines.push(format!(
+                            "\n[diff truncated; the full diff is `git diff {} {}` in the project]",
+                            session.start_tree.as_deref().unwrap_or_default(),
+                            session.end_tree.as_deref().unwrap_or_default()
+                        ));
+                    }
+                }
+                lines.join("\n")
+            });
             Ok(())
         }
         SessionCommand::Log { id, tail } => {
