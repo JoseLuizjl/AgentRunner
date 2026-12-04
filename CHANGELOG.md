@@ -21,6 +21,8 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 
 ### Added
 
+- The dashboard can create and edit tasks, mark them blocked, reopen or cancel them, and pause or stop runs. Writes need the session cookie, a custom request header and a same-origin request, and can't change a task an agent holds.
+
 - Project registry: workspaces, marker-based project discovery, nested repository and worktree grouping, documentation and agent instruction indexing.
 - Project organizer: tasks with dependencies, priorities, acceptance criteria and history; features with maturity evidence; milestones; versioned prompts; portable exports.
 - Specification compiler: deterministic Markdown import with source references and incremental re-import; optional agent-assisted decomposition in read-only sessions.

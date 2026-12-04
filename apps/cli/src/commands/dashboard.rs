@@ -50,7 +50,7 @@ pub fn run(app: &mut App, port: Option<u16>, no_open: bool) -> CliResult {
             if !agent_runner_server::assets_available() {
                 text.push_str(&format!("\n{}", style.yellow("Dashboard assets are not built into this binary; only the JSON API is served.")));
             }
-            text.push_str(&style.dim("\nRead-only view of local data. Runs keep going after you close the browser. Ctrl+C stops the server."));
+            text.push_str(&style.dim("\nRuns keep going after you close the browser. Ctrl+C stops the server."));
             text
         });
         if !no_open {

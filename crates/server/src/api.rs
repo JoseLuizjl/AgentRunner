@@ -14,18 +14,27 @@ use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::Stream;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ServerState;
+use crate::{ServerState, actions};
 
 pub struct ApiError {
     status: StatusCode,
     message: String,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> ApiError {
+        ApiError {
+            status,
+            message: message.into(),
+        }
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -38,6 +47,7 @@ impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> Self {
         let status = match error {
             StoreError::NotFound(_) => StatusCode::NOT_FOUND,
+            StoreError::Conflict(_) | StoreError::Domain(_) => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ApiError {
@@ -54,6 +64,9 @@ impl From<agent_runner_engine::EngineError> for ApiError {
             EngineError::NotFound(_) => StatusCode::NOT_FOUND,
             EngineError::Invalid(_) => StatusCode::BAD_REQUEST,
             EngineError::Store(StoreError::NotFound(_)) => StatusCode::NOT_FOUND,
+            EngineError::Store(StoreError::Conflict(_) | StoreError::Domain(_)) => {
+                StatusCode::CONFLICT
+            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         ApiError {
@@ -63,9 +76,9 @@ impl From<agent_runner_engine::EngineError> for ApiError {
     }
 }
 
-type ApiResult = Result<Json<Value>, ApiError>;
+pub type ApiResult = Result<Json<Value>, ApiError>;
 
-async fn with_store<F>(state: &ServerState, work: F) -> ApiResult
+pub async fn with_store<F>(state: &ServerState, work: F) -> ApiResult
 where
     F: FnOnce(&mut Store) -> Result<Value, ApiError> + Send + 'static,
 {
@@ -87,8 +100,20 @@ pub fn routes() -> Router<ServerState> {
         .route("/health", get(health))
         .route("/overview", get(overview))
         .route("/projects/{slug}", get(project))
-        .route("/projects/{slug}/tasks", get(tasks))
-        .route("/projects/{slug}/tasks/{key}", get(task))
+        .route(
+            "/projects/{slug}/tasks",
+            get(tasks).post(actions::create_task),
+        )
+        .route(
+            "/projects/{slug}/tasks/{key}",
+            get(task).patch(actions::edit_task),
+        )
+        .route(
+            "/projects/{slug}/tasks/{key}/status",
+            post(actions::change_task_status),
+        )
+        .route("/runs/{id}/stop", post(actions::stop_run))
+        .route("/runs/{id}/pause", post(actions::pause_run))
         .route("/projects/{slug}/roadmap", get(roadmap))
         .route("/projects/{slug}/repository", get(repository))
         .route("/projects/{slug}/knowledge", get(knowledge_view))
@@ -370,6 +395,11 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
             }
             Err(_) => (0, false),
         };
+        let active_runs: Vec<Value> = store
+            .list_runs(Some(project.id), &[RunStatus::Running, RunStatus::Waiting, RunStatus::Queued, RunStatus::Paused, RunStatus::Interrupted], 10)?
+            .into_iter()
+            .map(|run| json!({ "id": run.id, "status": run.status, "provider": run.provider, "workflow": run.workflow, "target_branch": run.scope.target_branch, "tasks_completed": run.tasks_completed, "wait_reason": run.wait_reason, "resume_at": run.resume_at, "stop_requested": run.stop_requested, "pause_requested": run.pause_requested, "started_at": run.started_at.unwrap_or(run.created_at) }))
+            .collect();
         let sessions_for_usage = store.list_sessions(Some(project.id), 10_000)?;
         let usage = agent_runner_core::UsageTotals::of(sessions_for_usage.iter().map(|s| &s.usage));
         let features = store.list_features(project.id)?;
@@ -379,6 +409,7 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
             "features": { "total": features.len(), "verified": features.iter().filter(|f| f.maturity == FeatureMaturity::Verified || f.maturity == FeatureMaturity::ProductionReady).count() },
             "blocked": blocked,
             "working": working,
+            "runs": active_runs,
             "next": next,
             "recently": recently,
             "about": { "gates": gates, "gates_trusted": gates_trusted, "checks": latest_by_gate.len(), "failing_checks": failing_checks, "repositories": repositories, "documents": documents, "usage": usage, "sessions": sessions.len() },

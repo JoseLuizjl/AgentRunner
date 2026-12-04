@@ -81,7 +81,7 @@ agent-runner simulate "Sign up and create a first project" --persona "a first-ti
 agent-runner dashboard
 ```
 
-Opens a read-only view of projects, tasks, roadmap, repository state, memory and agent sessions in your browser. It listens on 127.0.0.1 only and updates as runs progress.
+Opens projects, tasks, roadmap, repository state, memory and agent sessions in your browser, where you can also create and edit tasks and pause or stop runs. It listens on 127.0.0.1 only and updates as runs progress.
 
 ## Documentation
 
