@@ -167,6 +167,43 @@ pub struct Usage {
     pub source: UsageSource,
 }
 
+/// Usage summed over sessions. Cached input is kept apart because providers bill and count it
+/// against limits very differently from new input, and it usually dominates long sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct UsageTotals {
+    pub sessions_reported: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+}
+
+impl UsageTotals {
+    pub fn add(&mut self, usage: &Usage) {
+        if usage.source == UsageSource::Unavailable {
+            return;
+        }
+        self.sessions_reported += 1;
+        self.input_tokens += usage.input_tokens.unwrap_or(0);
+        self.output_tokens += usage.output_tokens.unwrap_or(0);
+        self.cache_read_tokens += usage.cache_read_tokens.unwrap_or(0);
+        self.cache_write_tokens += usage.cache_write_tokens.unwrap_or(0);
+    }
+
+    pub fn of<'a>(usages: impl IntoIterator<Item = &'a Usage>) -> UsageTotals {
+        let mut totals = UsageTotals::default();
+        for usage in usages {
+            totals.add(usage);
+        }
+        totals
+    }
+
+    /// New input plus cache writes plus output: the part that isn't a cheap cache read.
+    pub fn uncached(&self) -> u64 {
+        self.input_tokens + self.cache_write_tokens + self.output_tokens
+    }
+}
+
 string_enum! {
     pub enum UsageSource {
         ProviderReported => "provider_reported",
@@ -225,4 +262,33 @@ pub struct Event {
     pub message: String,
     pub payload: serde_json::Value,
     pub created_at: DateTime<Utc>,
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    #[test]
+    fn totals_keep_cached_input_apart_and_skip_unreported_sessions() {
+        let codex = Usage {
+            input_tokens: Some(156_215),
+            output_tokens: Some(29_788),
+            cache_read_tokens: Some(16_693_760),
+            cache_write_tokens: Some(0),
+            cost_usd: None,
+            source: UsageSource::ProviderReported,
+        };
+        let unknown = Usage {
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            cost_usd: None,
+            source: UsageSource::Unavailable,
+        };
+        let totals = UsageTotals::of([&codex, &unknown]);
+        assert_eq!(totals.sessions_reported, 1);
+        assert_eq!(totals.uncached(), 186_003);
+        assert_eq!(totals.cache_read_tokens, 16_693_760);
+    }
 }

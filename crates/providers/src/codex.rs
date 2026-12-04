@@ -11,7 +11,90 @@ use crate::types::{
     ProviderEvent,
 };
 
-pub struct Codex;
+#[derive(Default)]
+pub struct Codex {
+    agent_runner_server: Option<String>,
+}
+
+impl Codex {
+    /// Reads the user's Codex configuration once, when the adapter is created.
+    pub fn from_environment() -> Codex {
+        Codex {
+            agent_runner_server: codex_config_text().and_then(|text| agent_runner_server(&text)),
+        }
+    }
+}
+
+fn codex_config_text() -> Option<String> {
+    let home = std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| directories::BaseDirs::new().map(|dirs| dirs.home_dir().join(".codex")))?;
+    std::fs::read_to_string(home.join("config.toml")).ok()
+}
+
+/// Name of the user's MCP server entry that runs `agent-runner mcp serve`, if any.
+pub fn agent_runner_server(config_text: &str) -> Option<String> {
+    let config: toml::Table = config_text.parse().ok()?;
+    let servers = config.get("mcp_servers")?.as_table()?;
+    servers.iter().find_map(|(name, server)| {
+        let server = server.as_table()?;
+        if server.get("enabled").and_then(toml::Value::as_bool) == Some(false) {
+            return None;
+        }
+        let command = server.get("command")?.as_str()?.to_ascii_lowercase();
+        let args: Vec<&str> = server
+            .get("args")
+            .and_then(toml::Value::as_array)
+            .map(|args| args.iter().filter_map(toml::Value::as_str).collect())
+            .unwrap_or_default();
+        let runs_agent_runner = command.contains("agent-runner");
+        (runs_agent_runner && args.first() == Some(&"mcp")).then(|| name.clone())
+    })
+}
+
+/// `codex exec` refuses MCP calls that would need approval, and Agent Runner's own tools all
+/// need it by default. Approving them for the session only leaves the user's config untouched.
+/// Facts about the user's Codex sandbox that explain failures inside agent sessions. Commands
+/// that work in the user's own terminal can fail there, and Agent Runner can't change that.
+pub fn sandbox_notes(config_text: &str) -> Vec<String> {
+    let Ok(config) = config_text.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    let windows_sandbox = config
+        .get("windows")
+        .and_then(|windows| windows.get("sandbox"))
+        .and_then(toml::Value::as_str);
+    if windows_sandbox == Some("elevated") {
+        notes.push("[windows] sandbox = \"elevated\" runs commands as separate sandbox accounts, so they can't use your Windows Credential Manager (OS error 1312) or credentials stored there, such as the GitHub CLI's".to_string());
+    }
+    let network = config
+        .get("sandbox_workspace_write")
+        .and_then(|section| section.get("network_access"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false);
+    if !network {
+        notes.push("commands in the workspace-write sandbox have no network access (sandbox_workspace_write.network_access is not true), so gh, package installs and web requests fail inside sessions".to_string());
+    }
+    notes
+}
+
+/// The sandbox notes for the current user's Codex configuration.
+pub fn environment_notes() -> Vec<String> {
+    codex_config_text()
+        .map(|text| sandbox_notes(&text))
+        .unwrap_or_default()
+}
+
+/// Codex reads the key path of a `-c` override literally, so a quoted server name doesn't match
+/// the configured entry and makes the configuration invalid. Only bare TOML keys are used.
+pub fn mcp_approval_override(server: &str) -> Option<String> {
+    server
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        .then(|| format!("mcp_servers.{server}.default_tools_approval_mode=\"approve\""))
+}
 
 impl Adapter for Codex {
     fn id(&self) -> &str {
@@ -64,6 +147,13 @@ impl Adapter for Codex {
             args.push(session.clone());
         }
         args.extend(["--json".into(), "--skip-git-repo-check".into()]);
+        if let Some(setting) = self
+            .agent_runner_server
+            .as_deref()
+            .and_then(mcp_approval_override)
+        {
+            args.extend(["-c".into(), setting]);
+        }
         if let Some(model) = request.model.as_ref().or(config.model.as_ref()) {
             args.push("--model".into());
             args.push(model.clone());
@@ -292,6 +382,62 @@ impl EventParser for CodexParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_agent_runner_mcp_server_in_codex_config() {
+        let config = r#"
+model = "x"
+[mcp_servers.node_repl]
+command = "node_repl.exe"
+
+[mcp_servers.agent-runner]
+command = 'C:\Users\me\.cargo\bin\agent-runner.exe'
+args = ["mcp", "serve"]
+"#;
+        assert_eq!(agent_runner_server(config).as_deref(), Some("agent-runner"));
+        assert_eq!(
+            mcp_approval_override("agent-runner").as_deref(),
+            Some(r#"mcp_servers.agent-runner.default_tools_approval_mode="approve""#)
+        );
+        assert_eq!(mcp_approval_override("agent.runner"), None);
+        let disabled = config.replace(
+            "args = [\"mcp\", \"serve\"]",
+            "args = [\"mcp\", \"serve\"]\nenabled = false",
+        );
+        assert_eq!(agent_runner_server(&disabled), None);
+        let codex = Codex {
+            agent_runner_server: Some("agent-runner".into()),
+        };
+        let request = ExecutionRequest {
+            cwd: std::path::PathBuf::from("."),
+            prompt: "x".into(),
+            model: None,
+            resume_session: None,
+            timeout: std::time::Duration::from_secs(1),
+            prompt_file: None,
+            allowed_commands: vec![],
+            read_only: false,
+        };
+        let args = codex.invocation(&request, &ProviderConfig::default()).args;
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1].contains("agent-runner"))
+        );
+        let args = Codex::default()
+            .invocation(&request, &ProviderConfig::default())
+            .args;
+        assert!(!args.iter().any(|arg| arg == "-c"));
+        assert_eq!(
+            agent_runner_server("[mcp_servers.other]\ncommand = \"node\""),
+            None
+        );
+        assert_eq!(agent_runner_server("not toml ["), None);
+        let notes = sandbox_notes("[windows]\nsandbox = \"elevated\"\n");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("1312"));
+        let open = sandbox_notes("[sandbox_workspace_write]\nnetwork_access = true\n");
+        assert!(open.is_empty(), "{open:?}");
+    }
     use std::time::Duration;
 
     fn run(fixture: &str, code: i32) -> ExecutionOutcome {
@@ -355,7 +501,7 @@ mod tests {
             allowed_commands: Vec::new(),
             read_only: false,
         };
-        let invocation = Codex.invocation(&request, &ProviderConfig::default());
+        let invocation = Codex::default().invocation(&request, &ProviderConfig::default());
         let resume_at = invocation
             .args
             .iter()

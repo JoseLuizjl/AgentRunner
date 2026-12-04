@@ -6,12 +6,9 @@ use crate::commands::run::short;
 use crate::error::{CliError, CliResult};
 use crate::output::{relative_time, table};
 
-fn total_input(usage: &agent_runner_core::Usage) -> Option<u64> {
-    let parts = [
-        usage.input_tokens,
-        usage.cache_read_tokens,
-        usage.cache_write_tokens,
-    ];
+/// New input including cache writes; cache reads are shown on their own.
+fn new_input(usage: &agent_runner_core::Usage) -> Option<u64> {
+    let parts = [usage.input_tokens, usage.cache_write_tokens];
     parts
         .iter()
         .any(Option::is_some)
@@ -45,8 +42,9 @@ pub fn run(app: &mut App, command: SessionCommand) -> CliResult {
                             session.objective.clone().unwrap_or_default(),
                             duration,
                             format!(
-                                "{}/{}",
-                                tokens(total_input(&session.usage)),
+                                "{}/{}/{}",
+                                tokens(new_input(&session.usage)),
+                                tokens(session.usage.cache_read_tokens),
                                 tokens(session.usage.output_tokens)
                             ),
                             relative_time(session.started_at),
@@ -60,7 +58,7 @@ pub fn run(app: &mut App, command: SessionCommand) -> CliResult {
                         "status",
                         "objective",
                         "duration",
-                        "input/output tokens",
+                        "new in/cached/out",
                         "started",
                     ],
                     &rows,

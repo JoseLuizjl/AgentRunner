@@ -369,11 +369,8 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
             }
             Err(_) => (0, false),
         };
-        let tokens: u64 = store
-            .list_sessions(Some(project.id), 10_000)?
-            .iter()
-            .map(|s| s.usage.input_tokens.unwrap_or(0) + s.usage.output_tokens.unwrap_or(0) + s.usage.cache_read_tokens.unwrap_or(0) + s.usage.cache_write_tokens.unwrap_or(0))
-            .sum();
+        let sessions_for_usage = store.list_sessions(Some(project.id), 10_000)?;
+        let usage = agent_runner_core::UsageTotals::of(sessions_for_usage.iter().map(|s| &s.usage));
         let features = store.list_features(project.id)?;
         Ok(json!({
             "summary": summary(store, &project)?,
@@ -383,7 +380,7 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
             "working": working,
             "next": next,
             "recently": recently,
-            "about": { "gates": gates, "gates_trusted": gates_trusted, "checks": latest_by_gate.len(), "failing_checks": failing_checks, "repositories": repositories, "documents": documents, "tokens": tokens, "sessions": sessions.len() },
+            "about": { "gates": gates, "gates_trusted": gates_trusted, "checks": latest_by_gate.len(), "failing_checks": failing_checks, "repositories": repositories, "documents": documents, "usage": usage, "sessions": sessions.len() },
         }))
     })
     .await

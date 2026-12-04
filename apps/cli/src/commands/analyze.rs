@@ -43,19 +43,7 @@ pub fn run(app: &mut App) -> CliResult {
     let next = organizer::next_task(app.store()?, &project, &Default::default())?;
     let runs = app.store()?.list_runs(Some(project.id), &[], 5)?;
     let sessions = app.store()?.list_sessions(Some(project.id), 10_000)?;
-    let reported: Vec<_> = sessions
-        .iter()
-        .filter(|s| s.usage.input_tokens.is_some())
-        .collect();
-    let tokens: u64 = reported
-        .iter()
-        .map(|s| {
-            s.usage.input_tokens.unwrap_or(0)
-                + s.usage.output_tokens.unwrap_or(0)
-                + s.usage.cache_read_tokens.unwrap_or(0)
-                + s.usage.cache_write_tokens.unwrap_or(0)
-        })
-        .sum();
+    let usage = agent_runner_core::UsageTotals::of(sessions.iter().map(|s| &s.usage));
     let memories = app
         .store()?
         .list_memories(project.id, &[], None, 10_000)?
@@ -96,7 +84,7 @@ pub fn run(app: &mut App) -> CliResult {
         "verification": { "commands": config.verify.iter().map(|v| &v.run).collect::<Vec<_>>(), "trusted": trusted },
         "backlog": { "total": tasks.len(), "by_status": by_status, "without_acceptance_criteria": without_criteria, "critical_path": graph.critical_path, "next": next.task.map(|t| t.key), "blocked": blocked },
         "runs": runs.iter().map(|r| json!({ "id": r.id, "status": r.status, "exit_reason": r.exit_reason, "tasks_completed": r.tasks_completed, "sessions": r.iterations })).collect::<Vec<_>>(),
-        "usage": { "sessions": sessions.len(), "sessions_with_usage": reported.len(), "tokens": tokens },
+        "usage": { "sessions": sessions.len(), "totals": usage },
         "memories": memories,
         "proposed_requirements": proposed,
         "advice": advice,
@@ -145,9 +133,12 @@ pub fn run(app: &mut App) -> CliResult {
             lines.push(format!("critical     {}", graph.critical_path.join(" → ")));
         }
         lines.push(format!(
-            "usage        {} session(s), {} tokens reported by providers",
+            "usage        {} of {} session(s) reported usage: {} new input, {} output, {} cached input read",
+            usage.sessions_reported,
             sessions.len(),
-            tokens
+            compact(usage.input_tokens + usage.cache_write_tokens),
+            compact(usage.output_tokens),
+            compact(usage.cache_read_tokens)
         ));
         lines.push(format!("memory       {memories} entries"));
         if !advice.is_empty() {
@@ -160,4 +151,12 @@ pub fn run(app: &mut App) -> CliResult {
         lines.join("\n")
     });
     Ok(())
+}
+
+fn compact(value: u64) -> String {
+    match value {
+        0..=9_999 => value.to_string(),
+        10_000..=999_999 => format!("{:.1}k", value as f64 / 1_000.0),
+        _ => format!("{:.1}M", value as f64 / 1_000_000.0),
+    }
 }

@@ -22,7 +22,9 @@ pub struct TranscriptSummary {
 
 pub fn summarize_transcript(text: &str) -> TranscriptSummary {
     let mut summary = TranscriptSummary::default();
-    let mut totals = [0u64; 4];
+    // Claude Code writes one transcript line per content block of a response, each carrying
+    // the same usage, so usage is kept per message id and the last copy wins.
+    let mut by_message: Vec<(Option<String>, [u64; 4])> = Vec::new();
     let mut saw_usage = false;
     for line in text.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
@@ -39,6 +41,7 @@ pub fn summarize_transcript(text: &str) -> TranscriptSummary {
         }
         if let Some(usage) = message.get("usage") {
             saw_usage = true;
+            let mut values = [0u64; 4];
             for (index, key) in [
                 "input_tokens",
                 "output_tokens",
@@ -48,7 +51,18 @@ pub fn summarize_transcript(text: &str) -> TranscriptSummary {
             .iter()
             .enumerate()
             {
-                totals[index] += usage.get(*key).and_then(Value::as_u64).unwrap_or(0);
+                values[index] = usage.get(*key).and_then(Value::as_u64).unwrap_or(0);
+            }
+            let id = message
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            match by_message
+                .iter_mut()
+                .find(|(known, _)| id.is_some() && *known == id)
+            {
+                Some((_, existing)) => *existing = values,
+                None => by_message.push((id, values)),
             }
         }
         for block in message
@@ -74,6 +88,12 @@ pub fn summarize_transcript(text: &str) -> TranscriptSummary {
         }
     }
     if saw_usage {
+        let mut totals = [0u64; 4];
+        for (_, values) in &by_message {
+            for (total, value) in totals.iter_mut().zip(values) {
+                *total += value;
+            }
+        }
         summary.usage = Usage {
             input_tokens: Some(totals[0]),
             output_tokens: Some(totals[1]),
@@ -238,5 +258,16 @@ not json"#;
         assert_eq!(summary.usage.cache_read_tokens, Some(100));
         assert_eq!(summary.files, vec!["src/a.rs".to_string()]);
         assert_eq!(summary.commands, 1);
+    }
+
+    #[test]
+    fn content_blocks_of_one_response_are_counted_once() {
+        let transcript = r#"{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":900},"content":[{"type":"text","text":"Looking"}]}}
+{"type":"assistant","message":{"id":"msg_1","usage":{"input_tokens":4,"output_tokens":30,"cache_read_input_tokens":900},"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}
+{"type":"assistant","message":{"id":"msg_2","usage":{"input_tokens":6,"output_tokens":8,"cache_read_input_tokens":950},"content":[{"type":"text","text":"Done"}]}}"#;
+        let summary = summarize_transcript(transcript);
+        assert_eq!(summary.usage.input_tokens, Some(10));
+        assert_eq!(summary.usage.output_tokens, Some(38));
+        assert_eq!(summary.usage.cache_read_tokens, Some(1_850));
     }
 }

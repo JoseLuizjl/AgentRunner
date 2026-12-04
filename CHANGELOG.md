@@ -13,6 +13,9 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 
 - Project configuration is stored in Agent Runner's config directory (`projects/<slug>.toml`) instead of `.agent-runner/project.toml` in the repository. An existing repository file is still used and still needs approval; `init --in-repo` creates one. New `project config [--edit]` command.
 
+- Usage totals show new input, output and cached input reads separately instead of one combined number. Claude Code transcripts no longer count a response's usage once per content block.
+- Codex sessions can call Agent Runner's MCP tools when an `agent-runner mcp serve` server is configured in Codex (session-only approval override). `doctor` explains Codex sandbox settings that block credentials or network access inside sessions.
+
 ### Added
 
 - Project registry: workspaces, marker-based project discovery, nested repository and worktree grouping, documentation and agent instruction indexing.

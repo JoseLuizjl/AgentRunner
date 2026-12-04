@@ -12,10 +12,12 @@ agent-runner-config.workspace = true
 agent-runner-core.workspace = true
 agent-runner-process.workspace = true
 chrono.workspace = true
+directories.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
