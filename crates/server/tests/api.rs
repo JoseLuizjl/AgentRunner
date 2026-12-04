@@ -833,3 +833,60 @@ async fn projects_and_milestones_are_managed_like_the_cli() {
     assert_eq!(edited["milestone"]["title"], "Pricing and tax");
     assert!(edited["milestone"]["description"].is_null());
 }
+
+#[tokio::test]
+async fn projects_are_archived_restored_and_removed_with_confirmation() {
+    let (dir, state) = setup();
+    let app = router(state);
+    let post = |uri: &str, body: serde_json::Value| {
+        app.clone().oneshot(change(Method::POST, uri, body, None))
+    };
+    let host = format!("localhost:{PORT}");
+    let overview = || async {
+        json(
+            app.clone()
+                .oneshot(request(Method::GET, "/api/v1/overview", &host, Some(TOKEN)))
+                .await
+                .expect("call"),
+        )
+        .await
+    };
+
+    let archived = post("/api/v1/projects/demo/archive", serde_json::json!({}))
+        .await
+        .expect("call");
+    assert_eq!(archived.status(), StatusCode::OK);
+    let listed = overview().await;
+    assert_eq!(listed["projects"].as_array().map(Vec::len), Some(0));
+    assert_eq!(listed["archived"][0]["slug"], "demo");
+
+    let restored = post("/api/v1/projects/demo/restore", serde_json::json!({}))
+        .await
+        .expect("call");
+    assert_eq!(restored.status(), StatusCode::OK);
+    assert_eq!(overview().await["projects"][0]["slug"], "demo");
+    let again = post("/api/v1/projects/demo/restore", serde_json::json!({}))
+        .await
+        .expect("call");
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+
+    let unconfirmed = post(
+        "/api/v1/projects/demo/remove",
+        serde_json::json!({ "confirm": "dem" }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(unconfirmed.status(), StatusCode::BAD_REQUEST);
+    let removed = post(
+        "/api/v1/projects/demo/remove",
+        serde_json::json!({ "confirm": "demo" }),
+    )
+    .await
+    .expect("call");
+    assert_eq!(removed.status(), StatusCode::OK);
+    assert_eq!(
+        overview().await["projects"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert!(dir.path().join("project/README.md").exists(), "files stay");
+}

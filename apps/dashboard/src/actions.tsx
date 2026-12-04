@@ -467,7 +467,74 @@ export function AddProjectButton() {
   );
 }
 
-export function EditProjectButton({ slug, name, description }: { slug: string; name: string; description: string | null }) {
+export function RestoreProjectButton({ slug }: { slug: string }) {
+  const action = useAction();
+  return (
+    <span className="confirm">
+      <button type="button" className="button" disabled={action.pending} onClick={() => void action.run("POST", `/projects/${encodeURIComponent(slug)}/restore`, {})}>
+        Restore
+      </button>
+      <Problem message={action.error} />
+    </span>
+  );
+}
+
+/** Archiving keeps everything; removal deletes Agent Runner's records after the slug is typed. */
+function ProjectLifecycle({ slug, root, onDone }: { slug: string; root: string; onDone: () => void }) {
+  const [removing, setRemoving] = useState(false);
+  const [confirm, setConfirm] = useState("");
+  const action = useAction();
+  const path = `/projects/${encodeURIComponent(slug)}`;
+  const archive = async () => {
+    if (await action.run("POST", `${path}/archive`, {})) onDone();
+  };
+  const remove = async (event: FormEvent) => {
+    event.preventDefault();
+    if (await action.run("POST", `${path}/remove`, { confirm })) {
+      onDone();
+      window.location.hash = href({ view: "projects" });
+    }
+  };
+  return (
+    <div className="lifecycle">
+      <h3>Archive or remove</h3>
+      <p className="note">Archiving hides the project and stops it from starting runs. Its tasks and history are kept, and you can restore it from the projects page.</p>
+      {removing ? (
+        <form className="form" onSubmit={(event) => void remove(event)}>
+          <label className="field">
+            <span>
+              Removing deletes this project's tasks, milestones, memory and session history from Agent Runner. Files in {root} are not touched. Type <code>{slug}</code> to confirm.
+            </span>
+            <input value={confirm} onChange={(event) => setConfirm(event.target.value)} autoFocus />
+          </label>
+          <Problem message={action.error} />
+          <div className="form-actions">
+            <button type="button" className="button quiet" onClick={() => setRemoving(false)}>
+              Keep project
+            </button>
+            <button type="submit" className="button danger" disabled={action.pending || confirm.trim() !== slug}>
+              Remove project
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <Problem message={action.error} />
+          <div className="form-actions">
+            <button type="button" className="button quiet" disabled={action.pending} onClick={() => void archive()}>
+              Archive project
+            </button>
+            <button type="button" className="button quiet" onClick={() => setRemoving(true)}>
+              Remove…
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function EditProjectButton({ slug, name, description, root }: { slug: string; name: string; description: string | null; root: string }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState(name);
   const [text, setText] = useState(description ?? "");
@@ -506,6 +573,7 @@ export function EditProjectButton({ slug, name, description }: { slug: string; n
             From a terminal: <CliCommand command={`agent-runner -p ${slug} project set --name "<name>" --description "<text>"`} />
           </p>
         </form>
+        {open ? <ProjectLifecycle slug={slug} root={root} onDone={close} /> : null}
       </Dialog>
     </>
   );

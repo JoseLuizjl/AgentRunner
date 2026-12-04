@@ -96,6 +96,7 @@ function Sidebar({ route, overview, onSearch }: { route: Route; overview: Overvi
   );
   if (route.view === "project") {
     const project = overview?.projects.find((p) => p.slug === route.slug);
+    const archived = overview?.archived.find((p) => p.slug === route.slug);
     return (
       <nav className="sidebar" aria-label="Project">
         <a className="back" href="#/projects">
@@ -103,11 +104,11 @@ function Sidebar({ route, overview, onSearch }: { route: Route; overview: Overvi
         </a>
         <div className="project-head">
           <span className={`tile ${tileColor(route.slug)}`} aria-hidden="true">
-            {(project?.name ?? route.slug).charAt(0).toUpperCase()}
+            {(project?.name ?? archived?.name ?? route.slug).charAt(0).toUpperCase()}
           </span>
           <div>
-            <strong>{project?.name ?? route.slug}</strong>
-            <span>{project ? `${titleCase(project.mode)} · ${titleCase(project.level)}` : ""}</span>
+            <strong>{project?.name ?? archived?.name ?? route.slug}</strong>
+            <span>{project ? `${titleCase(project.mode)} · ${titleCase(project.level)}` : archived ? "Archived" : ""}</span>
           </div>
         </div>
         {search}
