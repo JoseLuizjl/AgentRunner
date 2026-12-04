@@ -48,10 +48,36 @@ interface InstructionEntry {
   pointed_to: boolean;
 }
 
+interface SkillEntry {
+  path: string;
+  title: string | null;
+  loading: Loading;
+  reason: string;
+}
+
+interface InstructionDifference {
+  directory: string;
+  files: string[];
+}
+
 interface InstructionsResponse {
   provider: string;
   providers: string[];
-  report: { provider: string; context: "minimal" | "standard"; files: InstructionEntry[]; user_files: string[]; prompt_pointer: string | null };
+  report: {
+    provider: string;
+    context: "minimal" | "standard";
+    files: InstructionEntry[];
+    skills: SkillEntry[];
+    contributing: string[];
+    differences: InstructionDifference[];
+    user_files: string[];
+    prompt_pointer: string | null;
+  };
+}
+
+export function differenceText(difference: InstructionDifference): string {
+  const place = difference.directory === "" ? "the project root" : `${difference.directory}/`;
+  return `${difference.files.join(" and ")} differ in ${place}, so Codex and Claude Code get different instructions there.`;
 }
 
 export function loadingLabel(loading: Loading): string {
@@ -115,6 +141,30 @@ function InstructionsSection({ slug }: { slug: string }) {
         ))}
       </ul>
       {report.files.length === 0 ? <p className="note">No AGENTS.md, CLAUDE.md or other agent instruction files in this project.</p> : null}
+      {report.differences.map((difference) => (
+        <p key={difference.files.join()} className="note tone-progress">
+          {differenceText(difference)}
+        </p>
+      ))}
+      {report.skills.length > 0 ? (
+        <>
+          <h3 className="subhead">Skills</h3>
+          <ul className="rows">
+            {report.skills.map((skill) => (
+              <li key={skill.path}>
+                <a className="row tall clickable" href={href({ view: "project", slug, tab: "knowledge", item: skill.path })}>
+                  <span className="main">
+                    <span className="title mono">{skill.path}</span>
+                    <span className="sub">{skill.reason}</span>
+                  </span>
+                  <span className={`side ${skill.loading === "at_start" || skill.loading === "in_directory" ? "tone-accent" : ""}`}>{loadingLabel(skill.loading)}</span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {report.contributing.length > 0 ? <p className="note">Contributing guides, which no agent reads on its own: {report.contributing.join(", ")}</p> : null}
       {report.user_files.length > 0 ? <p className="note">Also read in every project: {report.user_files.join(", ")}</p> : null}
       <p className="note">Agent Runner adds to task prompts: {pointerSummary(report)}</p>
     </Section>

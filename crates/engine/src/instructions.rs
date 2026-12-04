@@ -8,7 +8,7 @@ use std::path::Path;
 use agent_runner_config::ContextLevel;
 use agent_runner_core::{DocumentKind, Project};
 use agent_runner_providers::instructions::{
-    InstructionFile, InstructionSettings, Loading, native_loading,
+    InstructionFile, InstructionSettings, Loading, native_loading, native_skill_loading,
 };
 use agent_runner_store::Store;
 use serde::Serialize;
@@ -141,12 +141,33 @@ fn resolve(base: &str, target: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkillEntry {
+    pub path: String,
+    pub title: Option<String>,
+    pub loading: Loading,
+    pub reason: String,
+}
+
+/// A folder whose AGENTS.md and CLAUDE.md say different things, so Codex and Claude Code get
+/// different instructions there. Agent Runner doesn't judge which one is right.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InstructionDifference {
+    /// Project-relative, empty for the root.
+    pub directory: String,
+    pub files: Vec<String>,
+}
+
 /// What a provider sees from a project's instruction files, and what Agent Runner adds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InstructionReport {
     pub provider: String,
     pub context: ContextLevel,
     pub files: Vec<InstructionEntry>,
+    pub skills: Vec<SkillEntry>,
+    /// CONTRIBUTING files. No supported provider reads them on its own.
+    pub contributing: Vec<String>,
+    pub differences: Vec<InstructionDifference>,
     /// User-level files the provider reads in every project.
     pub user_files: Vec<String>,
     /// The text Agent Runner adds to task prompts about instruction files, if any.
@@ -161,6 +182,25 @@ pub fn instruction_report(
     user_files: Vec<String>,
 ) -> EngineResult<InstructionReport> {
     let files = instruction_entries(store, project, provider)?;
+    let skills = store
+        .list_documents(project.id, Some(DocumentKind::Skill))?
+        .into_iter()
+        .map(|document| {
+            let state = native_skill_loading(provider.provider, &document.path);
+            SkillEntry {
+                path: document.path,
+                title: document.title,
+                loading: state.loading,
+                reason: state.reason,
+            }
+        })
+        .collect();
+    let contributing = store
+        .list_documents(project.id, Some(DocumentKind::Contributing))?
+        .into_iter()
+        .map(|document| document.path)
+        .collect();
+    let differences = instruction_differences(store, project)?;
     let prompt_pointer = match context {
         ContextLevel::Standard => prompt_pointer(&files).map(|(body, _)| body),
         ContextLevel::Minimal => None,
@@ -169,9 +209,55 @@ pub fn instruction_report(
         provider: provider.provider.to_string(),
         context,
         files,
+        skills,
+        contributing,
+        differences,
         user_files,
         prompt_pointer,
     })
+}
+
+/// Folders where AGENTS.md and CLAUDE.md differ, unless CLAUDE.md imports the AGENTS.md.
+fn instruction_differences(
+    store: &Store,
+    project: &Project,
+) -> EngineResult<Vec<InstructionDifference>> {
+    let root = Path::new(&project.root_path);
+    let mut by_directory: std::collections::BTreeMap<String, (Vec<_>, Vec<_>)> =
+        std::collections::BTreeMap::new();
+    for document in store.list_documents(project.id, Some(DocumentKind::Instructions))? {
+        let (dir, name) = document
+            .path
+            .rsplit_once('/')
+            .unwrap_or(("", &document.path));
+        let directory = if dir == ".claude" {
+            ""
+        } else {
+            dir.strip_suffix("/.claude").unwrap_or(dir)
+        }
+        .to_string();
+        let entry = by_directory.entry(directory).or_default();
+        match name {
+            "AGENTS.md" => entry.0.push(document),
+            "CLAUDE.md" => entry.1.push(document),
+            _ => {}
+        }
+    }
+    let mut differences = Vec::new();
+    for (directory, (agents, claude)) in by_directory {
+        for agents_file in &agents {
+            for claude_file in &claude {
+                let imported = claude_imports(root, &claude_file.path).contains(&agents_file.path);
+                if agents_file.content_hash != claude_file.content_hash && !imported {
+                    differences.push(InstructionDifference {
+                        directory: directory.clone(),
+                        files: vec![agents_file.path.clone(), claude_file.path.clone()],
+                    });
+                }
+            }
+        }
+    }
+    Ok(differences)
 }
 
 /// The "Project instructions" section of a task prompt, if there is anything to point to.
@@ -194,6 +280,83 @@ pub fn prompt_pointer(entries: &[InstructionEntry]) -> Option<(String, Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_skills_contributing_and_differing_instructions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let files = [
+            ("AGENTS.md", "Run cargo test."),
+            ("CLAUDE.md", "Run npm test."),
+            ("web/AGENTS.md", "Use pnpm."),
+            ("web/CLAUDE.md", "@AGENTS.md"),
+            ("api/AGENTS.md", "Same text."),
+            ("api/.claude/CLAUDE.md", "Same text."),
+            ("CONTRIBUTING.md", "# Contributing"),
+            (".claude/skills/deploy/SKILL.md", "# Deploy"),
+            (".agents/skills/review/SKILL.md", "# Review"),
+        ];
+        for (path, text) in files {
+            let file = dir.path().join(path);
+            std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(file, text).expect("write");
+        }
+        let mut store = Store::open_in_memory().expect("store");
+        let project = crate::registry::register_project(&mut store, dir.path(), None, None)
+            .expect("register")
+            .project;
+        let settings = InstructionSettings::default();
+        let report = |provider: &str| {
+            instruction_report(
+                &store,
+                &project,
+                ProviderInstructions {
+                    provider,
+                    settings: &settings,
+                },
+                ContextLevel::Standard,
+                Vec::new(),
+            )
+            .expect("report")
+        };
+        let claude = report("claude");
+        assert_eq!(
+            claude.differences,
+            vec![InstructionDifference {
+                directory: String::new(),
+                files: vec!["AGENTS.md".into(), "CLAUDE.md".into()],
+            }],
+            "imports and identical copies aren't differences"
+        );
+        assert_eq!(claude.contributing, vec!["CONTRIBUTING.md".to_string()]);
+        let loading = |report: &InstructionReport| {
+            report
+                .skills
+                .iter()
+                .map(|skill| (skill.path.clone(), skill.loading))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            loading(&claude),
+            vec![
+                (".agents/skills/review/SKILL.md".into(), Loading::NotLoaded),
+                (".claude/skills/deploy/SKILL.md".into(), Loading::AtStart),
+            ]
+        );
+        assert_eq!(
+            loading(&report("codex")),
+            vec![
+                (".agents/skills/review/SKILL.md".into(), Loading::AtStart),
+                (".claude/skills/deploy/SKILL.md".into(), Loading::NotLoaded),
+            ]
+        );
+        assert!(
+            claude
+                .prompt_pointer
+                .as_deref()
+                .is_none_or(|text| !text.contains("SKILL.md")),
+            "skills are reported, not added to prompts"
+        );
+    }
 
     #[test]
     fn imports_resolve_relative_to_the_importing_file() {

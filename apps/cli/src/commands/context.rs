@@ -77,6 +77,37 @@ pub fn run(app: &mut App, command: ContextCommand) -> CliResult {
                         style.dim(&note)
                     ));
                 }
+                for difference in &report.differences {
+                    let place = if difference.directory.is_empty() {
+                        "the project root".to_string()
+                    } else {
+                        format!("{}/", difference.directory)
+                    };
+                    lines.push(format!(
+                        "  {} {} differ in {place}: Codex and Claude Code get different instructions there.",
+                        style.yellow("Note:"),
+                        difference.files.join(" and ")
+                    ));
+                }
+                if !report.skills.is_empty() {
+                    lines.push(format!("\n{}", style.bold("Skills")));
+                    let width = report.skills.iter().map(|s| s.path.len()).max().unwrap_or(0);
+                    for skill in &report.skills {
+                        lines.push(format!(
+                            "  {:<16} {:<width$}  {}",
+                            loading_label(skill.loading),
+                            skill.path,
+                            style.dim(&skill.reason)
+                        ));
+                    }
+                }
+                if !report.contributing.is_empty() {
+                    lines.push(format!(
+                        "\n{} {}",
+                        style.bold("Contributing guides (no agent reads these on its own):"),
+                        report.contributing.join(", ")
+                    ));
+                }
                 if !report.user_files.is_empty() {
                     lines.push(format!(
                         "\n{} {}",

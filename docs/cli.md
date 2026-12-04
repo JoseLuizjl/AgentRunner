@@ -94,7 +94,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `context search <query>` | References across memories, documents and tasks. |
 | `context get <reference>` | Expand `memory:12`, `doc:README.md`, `task:AR-3` or `checkpoint:4`. |
 | `context show [task] [--budget N] [--level minimal\|standard] [--provider NAME]` | The packet an agent would receive, with sources and omissions. The provider defaults to `default_provider`. |
-| `context instructions [--provider NAME]` | The project's instruction files, which ones the provider reads on its own, and what Agent Runner adds to task prompts. |
+| `context instructions [--provider NAME]` | The project's instruction files and skills, which ones the provider reads on its own, CONTRIBUTING files, folders where `AGENTS.md` and `CLAUDE.md` differ, and what Agent Runner adds to task prompts. |
 | `context handoff` | Compact state summary for a new session. |
 
 ## Repositories and integrations
