@@ -7,7 +7,7 @@ import { href, parseRoute } from "./hooks";
 import { parseBlocks, safeHref } from "./markdown";
 import { eventState, phaseName, verificationLabel } from "./views/Overview";
 import { loadingLabel, pointerSummary } from "./views/Knowledge";
-import { taskDetail } from "./views/Roadmap";
+import { roadmapLede, taskDetail } from "./views/Roadmap";
 import { cardDetail, groupOf, matches, sortTasks } from "./views/Tasks";
 
 const task = (overrides: Partial<TaskRow>): TaskRow => ({
@@ -184,5 +184,16 @@ describe("starting runs", () => {
     expect(startRunCommand("helix", { ...base, provider: "codex", scope: "tasks", tasks: "HEL-1", maxTasks: "1", isolate: true })).toBe(
       "agent-runner -p helix start --provider codex -t HEL-1 --max-tasks 1 --isolate",
     );
+  });
+});
+
+describe("roadmap summary", () => {
+  const done = { status: "completed" };
+  it("doesn't call empty phases complete", () => {
+    expect(roadmapLede([])).toBe("Phases and features for this project.");
+    expect(roadmapLede([{ title: "Orders", tasks: [] }])).toBe("No tasks are in a phase yet.");
+    expect(roadmapLede([{ title: "Orders", tasks: [done] }, { title: "Payments", tasks: [] }])).toBe("Every phase with tasks is complete.");
+    expect(roadmapLede([{ title: "Orders", tasks: [done] }])).toBe("Every phase is complete.");
+    expect(roadmapLede([{ title: "Orders", tasks: [done, { status: "ready" }] }])).toBe("Now working through Orders.");
   });
 });
