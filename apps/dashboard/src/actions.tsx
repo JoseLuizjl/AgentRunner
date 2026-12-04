@@ -148,6 +148,8 @@ interface EditableTask {
   priority: string;
   status: string;
   lease_owner?: string | null;
+  /** The milestone key, or an empty string. */
+  milestone: string;
 }
 
 export function TaskControls({ slug, task }: { slug: string; task: EditableTask }) {
@@ -157,7 +159,10 @@ export function TaskControls({ slug, task }: { slug: string; task: EditableTask 
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description ?? "");
   const [priority, setPriority] = useState(task.priority);
+  const [milestone, setMilestone] = useState(task.milestone);
   const [reason, setReason] = useState("");
+  const project = useApi<{ phases: { key: string; title: string }[] }>(editing ? `/projects/${encodeURIComponent(slug)}` : null);
+  const phases = project.data?.phases ?? [];
   const action = useAction();
   const path = `/projects/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(task.key)}`;
   const actions = statusActions(task.status, Boolean(task.lease_owner));
@@ -171,7 +176,7 @@ export function TaskControls({ slug, task }: { slug: string; task: EditableTask 
   };
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    const done = await action.run("PATCH", path, { title, description, priority });
+    const done = await action.run("PATCH", path, { title, description, priority, ...(milestone !== task.milestone ? { milestone } : {}) });
     if (done) setEditing(false);
   };
   if (editing) {
@@ -185,16 +190,30 @@ export function TaskControls({ slug, task }: { slug: string; task: EditableTask 
           <span>Description</span>
           <textarea rows={4} value={description} onChange={(event) => setDescription(event.target.value)} />
         </label>
-        <label className="field">
-          <span>Priority</span>
-          <select value={priority} onChange={(event) => setPriority(event.target.value)}>
-            {PRIORITIES.map((value) => (
-              <option key={value} value={value}>
-                {titleCase(value)}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="field-row">
+          <label className="field">
+            <span>Priority</span>
+            <select value={priority} onChange={(event) => setPriority(event.target.value)}>
+              {PRIORITIES.map((value) => (
+                <option key={value} value={value}>
+                  {titleCase(value)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field grow">
+            <span>Milestone</span>
+            <select value={milestone} onChange={(event) => setMilestone(event.target.value)}>
+              <option value="">None</option>
+              {task.milestone && !phases.some((phase) => phase.key === task.milestone) ? <option value={task.milestone}>{task.milestone}</option> : null}
+              {phases.map((phase) => (
+                <option key={phase.key} value={phase.key}>
+                  {phase.key} {phase.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         <Problem message={action.error} />
         <div className="form-actions">
           <button type="button" className="button quiet" onClick={() => setEditing(false)}>
@@ -383,6 +402,173 @@ export function StartRunButton({ slug, milestones }: { slug: string; milestones:
           </div>
           <p className="note">
             The run continues in the background after you close the dashboard. From a terminal: <CliCommand command={startRunCommand(slug, form)} />
+          </p>
+        </form>
+      </Dialog>
+    </>
+  );
+}
+
+function FormButtons({ pending, disabled, label, busy, onCancel }: { pending: boolean; disabled: boolean; label: string; busy: string; onCancel: () => void }) {
+  return (
+    <div className="form-actions">
+      <button type="button" className="button quiet" onClick={onCancel}>
+        Cancel
+      </button>
+      <button type="submit" className="button" disabled={pending || disabled}>
+        {pending ? busy : label}
+      </button>
+    </div>
+  );
+}
+
+export function AddProjectButton() {
+  const [open, setOpen] = useState(false);
+  const [path, setPath] = useState("");
+  const [name, setName] = useState("");
+  const action = useAction();
+  const close = () => {
+    setOpen(false);
+    action.clear();
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const result = await action.run<{ project: { slug: string } }>("POST", "/projects", { path: path.trim(), name: name.trim() || null });
+    if (!result) return;
+    setPath("");
+    setName("");
+    close();
+    window.location.hash = href({ view: "project", slug: result.project.slug, tab: "overview" });
+  };
+  return (
+    <>
+      <button type="button" className="button" onClick={() => setOpen(true)}>
+        Add project
+      </button>
+      <Dialog title="Add a project" open={open} onClose={close}>
+        <form className="form" onSubmit={(event) => void submit(event)}>
+          <label className="field">
+            <span>Folder</span>
+            <input value={path} onChange={(event) => setPath(event.target.value)} placeholder="The project's full path" required autoFocus />
+          </label>
+          <label className="field">
+            <span>Name (optional)</span>
+            <input value={name} onChange={(event) => setName(event.target.value)} />
+          </label>
+          <p className="note">Agent Runner reads the folder to detect its stack and index its documentation. Nothing is written into it.</p>
+          <Problem message={action.error} />
+          <FormButtons pending={action.pending} disabled={path.trim() === ""} label="Add project" busy="Adding…" onCancel={close} />
+          <p className="note">
+            From a terminal: <CliCommand command="agent-runner project add <path>" />, or <CliCommand command="agent-runner workspace add <path>" /> for a folder of projects.
+          </p>
+        </form>
+      </Dialog>
+    </>
+  );
+}
+
+export function EditProjectButton({ slug, name, description }: { slug: string; name: string; description: string | null }) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState(name);
+  const [text, setText] = useState(description ?? "");
+  const action = useAction();
+  const show = () => {
+    setTitle(name);
+    setText(description ?? "");
+    setOpen(true);
+  };
+  const close = () => {
+    setOpen(false);
+    action.clear();
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (await action.run("PATCH", `/projects/${encodeURIComponent(slug)}`, { name: title, description: text })) close();
+  };
+  return (
+    <>
+      <button type="button" className="button quiet" onClick={show}>
+        Edit details
+      </button>
+      <Dialog title="Project details" open={open} onClose={close}>
+        <form className="form" onSubmit={(event) => void submit(event)}>
+          <label className="field">
+            <span>Name</span>
+            <input value={title} onChange={(event) => setTitle(event.target.value)} required autoFocus />
+          </label>
+          <label className="field">
+            <span>Description</span>
+            <textarea rows={3} value={text} onChange={(event) => setText(event.target.value)} />
+          </label>
+          <Problem message={action.error} />
+          <FormButtons pending={action.pending} disabled={title.trim() === ""} label="Save" busy="Saving…" onCancel={close} />
+          <p className="note">
+            From a terminal: <CliCommand command={`agent-runner -p ${slug} project set --name "<name>" --description "<text>"`} />
+          </p>
+        </form>
+      </Dialog>
+    </>
+  );
+}
+
+export function MilestoneButton({ slug, milestone }: { slug: string; milestone?: { key: string; title: string; description: string | null } }) {
+  const [open, setOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [key, setKey] = useState("");
+  const action = useAction();
+  const show = () => {
+    setTitle(milestone?.title ?? "");
+    setDescription(milestone?.description ?? "");
+    setKey("");
+    setOpen(true);
+  };
+  const close = () => {
+    setOpen(false);
+    action.clear();
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    const base = `/projects/${encodeURIComponent(slug)}/milestones`;
+    const done = milestone
+      ? await action.run("PATCH", `${base}/${encodeURIComponent(milestone.key)}`, { title, description })
+      : await action.run("POST", base, { title, description: description.trim() || null, key: key.trim() || null });
+    if (done) close();
+  };
+  const command = milestone
+    ? `agent-runner -p ${slug} milestone edit ${milestone.key} --title "<title>"`
+    : `agent-runner -p ${slug} milestone add "<title>"`;
+  return (
+    <>
+      {milestone ? (
+        <button type="button" className="link" onClick={show} aria-label={`Edit ${milestone.title}`}>
+          Edit
+        </button>
+      ) : (
+        <button type="button" className="button" onClick={show}>
+          New milestone
+        </button>
+      )}
+      <Dialog title={milestone ? `Edit ${milestone.key}` : "New milestone"} open={open} onClose={close}>
+        <form className="form" onSubmit={(event) => void submit(event)}>
+          <label className="field">
+            <span>Title</span>
+            <input value={title} onChange={(event) => setTitle(event.target.value)} required autoFocus />
+          </label>
+          <label className="field">
+            <span>Description</span>
+            <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} />
+          </label>
+          {milestone ? null : (
+            <label className="field">
+              <span>Key (optional)</span>
+              <input value={key} onChange={(event) => setKey(event.target.value)} placeholder="For example M3 or PHASE-2" />
+            </label>
+          )}
+          <Problem message={action.error} />
+          <FormButtons pending={action.pending} disabled={title.trim() === ""} label={milestone ? "Save" : "Create milestone"} busy="Saving…" onCancel={close} />
+          <p className="note">
+            Tasks join a milestone from their edit dialog. From a terminal: <CliCommand command={command} />
           </p>
         </form>
       </Dialog>

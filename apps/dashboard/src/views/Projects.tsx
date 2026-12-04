@@ -1,7 +1,8 @@
 import { useState } from "react";
 
 import type { Overview } from "../api";
-import { CliAction, CliCommand, Empty, Failure, Loading, PageHead, ProjectStatusLabel } from "../components";
+import { AddProjectButton } from "../actions";
+import { CliCommand, Empty, Failure, Loading, PageHead, ProjectStatusLabel } from "../components";
 import { projectsSentence, tileColor } from "../format";
 import { href, useApi } from "../hooks";
 import { Icons } from "../icons";
@@ -21,13 +22,13 @@ export function Projects() {
       <PageHead
         title="Projects"
         lede={data ? projectsSentence(projects.map((p) => p.status)) : undefined}
-        action={<CliAction label="Add project" command="agent-runner project add <path>" explanation="Projects are registered from the terminal. Point it at a project folder, or register a whole workspace with `agent-runner workspace add <path>`." />}
+        action={<AddProjectButton />}
       />
       {error ? <Failure error={error} /> : null}
       {loading && !data ? <Loading /> : null}
       {data && projects.length === 0 ? (
         <Empty title="No projects yet">
-          <p>Register a project or a folder of projects from your terminal.</p>
+          <p>Add a project above, or register a folder of projects from your terminal.</p>
           <CliCommand command="agent-runner workspace add <path>" />
         </Empty>
       ) : null}

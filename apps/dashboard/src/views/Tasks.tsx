@@ -233,6 +233,7 @@ interface TaskView {
   history: { from_status: string | null; to_status: string; reason: string | null; actor: string; created_at: string }[];
   verifications: { id: number; gate: string; command: string; passed: boolean; exit_code: number | null; output_excerpt: string; created_at: string }[];
   sessions: { id: string; provider: string; status: string; started_at: string; summary: string | null }[];
+  milestone: { key: string; title: string } | null;
 }
 
 function TaskDetail({ slug, taskKey }: { slug: string; taskKey: string }) {
@@ -247,7 +248,7 @@ function TaskDetail({ slug, taskKey }: { slug: string; taskKey: string }) {
         <Icons.back /> Tasks
       </a>
       <PageHead title={task.title} lede={`${task.key} · ${titleCase(data.readiness.state === "not_schedulable" ? task.status : data.readiness.state)} · ${priorityLabel(task.priority)} · attempt ${task.attempts} of ${task.max_attempts}`} />
-      <TaskControls key={`${task.key}-${task.updated_at}`} slug={slug} task={task} />
+      <TaskControls key={`${task.key}-${task.updated_at}`} slug={slug} task={{ ...task, milestone: data.milestone?.key ?? "" }} />
       {task.blocked_reason ? <p className="tone-blocked">{task.blocked_reason}</p> : null}
       {task.description ? <p>{task.description}</p> : null}
       {task.acceptance_criteria.length > 0 ? (

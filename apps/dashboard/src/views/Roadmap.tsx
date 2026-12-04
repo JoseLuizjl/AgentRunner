@@ -1,7 +1,8 @@
 import { useState } from "react";
 
 import type { TaskRow } from "../api";
-import { CliAction, CliCommand, Empty, Failure, Loading, PageHead, Tabs } from "../components";
+import { MilestoneButton } from "../actions";
+import { CliCommand, Empty, Failure, Loading, PageHead, Tabs } from "../components";
 import { plural, titleCase } from "../format";
 import { href, useApi } from "../hooks";
 import { Icons, StatusIcon } from "../icons";
@@ -22,6 +23,16 @@ interface Roadmap {
 }
 
 const ACTIVE = ["running", "verifying", "retrying", "blocked", "failed"];
+
+/** Phases without tasks aren't complete, so they never make the roadmap read as finished. */
+export function roadmapLede(milestones: { title: string; tasks: { status: string }[] }[]): string {
+  if (milestones.length === 0) return "Phases and features for this project.";
+  const current = milestones.find((phase) => phase.tasks.some((t) => t.status !== "completed"));
+  if (current) return `Now working through ${current.title}.`;
+  const empty = milestones.filter((phase) => phase.tasks.length === 0).length;
+  if (empty === milestones.length) return "No tasks are in a phase yet.";
+  return empty > 0 ? "Every phase with tasks is complete." : "Every phase is complete.";
+}
 
 export function phaseState(tasks: TaskRow[]): { icon: string; text: string } {
   const done = tasks.filter((t) => t.status === "completed").length;
@@ -99,14 +110,14 @@ export function RoadmapView({ slug }: { slug: string }) {
     <div className="page">
       <PageHead
         title="Roadmap"
-        lede={current ? `Now working through ${current.title}.` : milestones.length > 0 ? "Every phase is complete." : "Phases and features for this project."}
-        action={<CliAction label="New milestone" command={`agent-runner -p ${slug} milestone add "<title>"`} explanation="Milestones group tasks into phases. Importing a roadmap with `plan --import` creates them from your headings." />}
+        lede={roadmapLede(milestones)}
+        action={<MilestoneButton slug={slug} />}
       />
       <Tabs value={tab} onChange={setTab} options={[{ value: "phases", label: "Phases" }, { value: "features", label: "Features" }]} />
       {tab === "phases" ? (
         milestones.length === 0 ? (
           <Empty title="No roadmap yet">
-            <p>Small projects do not need one. If this project has phases, import them from a roadmap or guide.</p>
+            <p>Small projects do not need one. If this project has phases, add milestones above or import them from a roadmap or guide.</p>
             <CliCommand command={`agent-runner -p ${slug} plan --import ROADMAP.md`} />
           </Empty>
         ) : (
@@ -156,6 +167,7 @@ export function RoadmapView({ slug }: { slug: string }) {
                         </span>
                         <progress max={Math.max(phase.tasks.length, 1)} value={done} aria-label={`${done} of ${phase.tasks.length} tasks done`} />
                       </span>
+                      {phase.key ? <MilestoneButton slug={slug} milestone={{ key: phase.key, title: phase.title, description: phase.description }} /> : null}
                     </div>
                     {expanded ? <PhaseTasks slug={slug} tasks={phase.shown} critical={critical} /> : null}
                   </li>

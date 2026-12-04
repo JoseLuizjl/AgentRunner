@@ -1,5 +1,5 @@
 import type { ProjectDetails, UsageTotals } from "../api";
-import { NewTaskButton, RunControls, StartRunButton } from "../actions";
+import { EditProjectButton, NewTaskButton, RunControls, StartRunButton } from "../actions";
 import { CliAction, CliCommand, Failure, Loading, PageHead, Section } from "../components";
 import { compactNumber, duration, plural, priorityLabel, relative, titleCase } from "../format";
 import { href, useApi } from "../hooks";
@@ -83,9 +83,10 @@ export function OverviewView({ slug }: { slug: string }) {
     <div className="page wide">
       <PageHead
         title={summary.name}
-        lede={summary.description ?? summary.root}
+        lede={summary.description || summary.root}
         action={
           <span className="confirm">
+            <EditProjectButton slug={summary.slug} name={summary.name} description={summary.description} />
             <NewTaskButton slug={summary.slug} quiet />
             <StartRunButton slug={summary.slug} milestones={data.phases} />
           </span>
