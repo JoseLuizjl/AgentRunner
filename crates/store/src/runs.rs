@@ -458,6 +458,15 @@ impl Store {
             .optional()?)
     }
 
+    pub fn interrupt_orphaned_sessions(&mut self) -> StoreResult<usize> {
+        Ok(self.conn().execute(
+            "UPDATE sessions SET status = 'interrupted', exit_reason = COALESCE(exit_reason, 'the worker stopped before the session finished'), ended_at = ?1
+             WHERE status = 'running' AND run_id IS NOT NULL
+               AND run_id IN (SELECT id FROM runs WHERE status != 'running')",
+            params![now_text()],
+        )?)
+    }
+
     pub fn interrupt_open_sessions(&mut self, run_id: &str) -> StoreResult<usize> {
         Ok(self.conn().execute(
             "UPDATE sessions SET status = 'interrupted', exit_reason = COALESCE(exit_reason, 'the worker stopped before the session finished'), ended_at = ?2

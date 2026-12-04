@@ -1457,3 +1457,44 @@ fn a_reviewer_can_send_verified_work_back_before_completion() {
         .expect("events");
     assert!(events.iter().any(|e| e.kind == "review.approved"));
 }
+
+#[test]
+fn running_sessions_of_finished_runs_are_closed_by_recovery() {
+    let mut h = harness(vec![]);
+    let request = RunRequest {
+        provider: "fake".into(),
+        scope: RunScope::default(),
+        budget: RunBudget::default(),
+        workflow: "default".into(),
+        allow_provider_fallback: false,
+    };
+    let run = create_run(&mut h.store, &h.project, &request).expect("run");
+    let session = h
+        .store
+        .create_session(&NewSession {
+            project_id: h.project.id,
+            run_id: Some(run.id.clone()),
+            task_id: None,
+            provider: "fake".into(),
+            model: None,
+            origin: SessionOrigin::AgentRunner,
+            objective: None,
+            attempt: 1,
+            log_path: None,
+            native_session_id: None,
+        })
+        .expect("session");
+    h.store
+        .finish_run(&run.id, RunStatus::Completed, ExitReason::ScopeComplete)
+        .expect("finish");
+    recover_stale_runs(&mut h.store).expect("recover");
+    let status = h
+        .store
+        .list_sessions(Some(h.project.id), 10)
+        .expect("sessions")
+        .into_iter()
+        .find(|s| s.id == session.id)
+        .expect("session")
+        .status;
+    assert_eq!(status, SessionStatus::Interrupted);
+}
