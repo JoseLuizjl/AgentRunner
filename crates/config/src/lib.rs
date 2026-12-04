@@ -2,7 +2,9 @@ mod app;
 mod paths;
 mod project;
 
-pub use app::{AppConfig, DashboardConfig, MemoryConfig, ProviderConfig, RunDefaults};
+pub use app::{
+    AppConfig, ContextLevel, DashboardConfig, MemoryConfig, ProviderConfig, RunDefaults,
+};
 pub use paths::{AppPaths, HOME_ENV, normalize_path, path_key, strip_verbatim_prefix};
 pub use project::{
     ConfigSource, CustomWorkflow, ExecutionConfig, LoadedProjectConfig, PROJECT_CONFIG_DIR,

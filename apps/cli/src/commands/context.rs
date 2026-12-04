@@ -1,3 +1,4 @@
+use agent_runner_config::ContextLevel;
 use agent_runner_engine::{context, knowledge, organizer};
 use serde_json::json;
 
@@ -8,14 +9,28 @@ use crate::error::{CliError, CliResult};
 pub fn run(app: &mut App, command: ContextCommand) -> CliResult {
     let project = app.project()?;
     match command {
-        ContextCommand::Show { task, budget } => {
+        ContextCommand::Show {
+            task,
+            budget,
+            level,
+        } => {
             let task = match task {
                 Some(key) => organizer::resolve_task(app.store()?, &project, &key)?,
                 None => organizer::next_task(app.store()?, &project, &Default::default())?
                     .task
                     .ok_or_else(|| CliError::not_found("no actionable task; pass a task key"))?,
             };
-            let packet = context::build_packet(app.store()?, &project, &task, budget)?;
+            let level = match level.as_deref() {
+                Some("minimal") => ContextLevel::Minimal,
+                Some(_) => ContextLevel::Standard,
+                None => app
+                    .project_config(&project)?
+                    .config
+                    .execution
+                    .context
+                    .unwrap_or(app.config.runs.context),
+            };
+            let packet = context::build_packet(app.store()?, &project, &task, budget, level)?;
             app.out
                 .emit(&json!({ "task": task.key, "packet": packet }), |style| {
                     let mut text = format!(

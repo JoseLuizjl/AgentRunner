@@ -15,6 +15,7 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 
 - Usage totals show new input, output and cached input reads separately instead of one combined number. Claude Code transcripts no longer count a response's usage once per content block.
 - Codex sessions can call Agent Runner's MCP tools when an `agent-runner mcp serve` server is configured in Codex (session-only approval override). `doctor` explains Codex sandbox settings that block credentials or network access inside sessions.
+- Task prompts are shorter and no longer describe the project or repeat other tasks' blockers and checkpoints, which led agents to report the same blocker for unrelated tasks. `runs.context` (or `[execution] context` per project) set to `minimal` leaves out everything except earlier attempts and source references.
 
 ### Added
 
