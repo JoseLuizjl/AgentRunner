@@ -36,6 +36,7 @@ impl Default for MemoryConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RunDefaults {
+    pub context: ContextLevel,
     pub max_iterations: u32,
     pub max_consecutive_no_progress: u32,
     pub session_timeout_minutes: u32,
@@ -46,9 +47,21 @@ pub struct RunDefaults {
     pub max_auto_resumes: u32,
 }
 
+/// How much Agent Runner adds to a task prompt beyond the task itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ContextLevel {
+    /// The task, earlier attempts at it and the reporting protocol; nothing about the rest of the project.
+    Minimal,
+    /// Also prerequisites, related project memory and where the agent instructions are.
+    #[default]
+    Standard,
+}
+
 impl Default for RunDefaults {
     fn default() -> Self {
         RunDefaults {
+            context: ContextLevel::Standard,
             max_iterations: 0,
             max_consecutive_no_progress: 3,
             session_timeout_minutes: 90,

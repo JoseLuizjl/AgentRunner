@@ -50,6 +50,8 @@ pub struct ProjectSection {
 #[serde(default, deny_unknown_fields)]
 pub struct ExecutionConfig {
     pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<crate::ContextLevel>,
     pub max_attempts: u32,
     pub max_continuations: u32,
     pub commit_after_task: bool,
@@ -61,6 +63,7 @@ impl Default for ExecutionConfig {
     fn default() -> Self {
         ExecutionConfig {
             provider: None,
+            context: None,
             max_attempts: 3,
             max_continuations: 8,
             commit_after_task: false,

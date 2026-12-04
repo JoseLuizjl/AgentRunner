@@ -1,7 +1,8 @@
 use std::fmt::Write as _;
 
+use agent_runner_config::ContextLevel;
 use agent_runner_core::text::estimate_tokens;
-use agent_runner_core::{DocumentKind, MemoryKind, Project, Task, TaskStatus};
+use agent_runner_core::{DocumentKind, MemoryKind, Project, Task};
 use agent_runner_store::Store;
 use serde::Serialize;
 
@@ -66,29 +67,25 @@ fn truncate_to_tokens(text: &str, tokens: usize) -> String {
     format!("{cut}\n[truncated to fit the context budget]")
 }
 
+/// Builds the context added to a task prompt. The agent runs inside the repository and reads it
+/// itself, so the packet carries only what it can't see there: earlier attempts at this task,
+/// prerequisites and Agent Runner's memory. Other tasks' blockers and checkpoints are left out on
+/// purpose; injecting them led agents to report the same blocker for unrelated tasks.
 pub fn build_packet(
     store: &Store,
     project: &Project,
     task: &Task,
     budget_tokens: usize,
+    level: ContextLevel,
 ) -> EngineResult<ContextPacket> {
     let mut candidates: Vec<ContextSection> = Vec::new();
+    let standard = level == ContextLevel::Standard;
 
-    let mut identity = format!("{} ({})", project.name, project.root_path);
-    if let Some(description) = &project.description {
-        let _ = write!(identity, "\n{description}");
-    }
-    if !project.stack.is_empty() {
-        let _ = write!(identity, "\nStack: {}", project.stack.join(", "));
-    }
-    candidates.extend(section(
-        "Project",
-        identity,
-        vec![format!("project:{}", project.slug)],
-        true,
-    ));
-
-    let instructions = store.list_documents(project.id, Some(DocumentKind::Instructions))?;
+    let instructions = if standard {
+        store.list_documents(project.id, Some(DocumentKind::Instructions))?
+    } else {
+        Vec::new()
+    };
     if !instructions.is_empty() {
         let paths: Vec<String> = instructions.iter().map(|doc| doc.path.clone()).collect();
         let body = format!(
@@ -99,7 +96,11 @@ pub fn build_packet(
     }
 
     let graph = store.task_graph(project.id)?;
-    let dependency_ids: Vec<i64> = graph.dependencies_of(task.id).collect();
+    let dependency_ids: Vec<i64> = if standard {
+        graph.dependencies_of(task.id).collect()
+    } else {
+        Vec::new()
+    };
     if !dependency_ids.is_empty() {
         let mut body = String::new();
         let mut sources = Vec::new();
@@ -143,12 +144,23 @@ pub fn build_packet(
     }
 
     let query = format!("{} {}", task.title, task.labels.join(" "));
-    let related: Vec<_> = store
-        .search_memories(project.id, &query, &[], 8)?
-        .into_iter()
-        .filter(|hit| !hit.memory.stale && hit.memory.task_id != Some(task.id))
-        .take(5)
-        .collect();
+    let related: Vec<_> = if standard {
+        store
+            .search_memories(project.id, &query, &[], 12)?
+            .into_iter()
+            .filter(|hit| {
+                !hit.memory.stale
+                    && hit.memory.task_id != Some(task.id)
+                    && !matches!(
+                        hit.memory.kind,
+                        MemoryKind::Episodic | MemoryKind::Failure | MemoryKind::Working
+                    )
+            })
+            .take(5)
+            .collect()
+    } else {
+        Vec::new()
+    };
     if !related.is_empty() {
         let mut body = String::new();
         let mut sources = Vec::new();
@@ -164,49 +176,6 @@ pub fn build_packet(
             sources.push(format!("memory:{}", hit.memory.id));
         }
         candidates.extend(section("Relevant project memory", body, sources, false));
-    }
-
-    if let Some(checkpoint) = store.checkpoints(project.id, None, 1)?.into_iter().next()
-        && checkpoint.task_id != Some(task.id)
-    {
-        candidates.extend(section(
-            "Latest checkpoint",
-            checkpoint.summary.clone(),
-            vec![format!("checkpoint:{}", checkpoint.id)],
-            false,
-        ));
-    }
-
-    let open_blockers: Vec<Task> = store
-        .list_tasks(
-            project.id,
-            &agent_runner_store::TaskFilter {
-                statuses: vec![TaskStatus::Blocked],
-                ..Default::default()
-            },
-        )?
-        .into_iter()
-        .take(5)
-        .collect();
-    if !open_blockers.is_empty() {
-        let body = open_blockers
-            .iter()
-            .map(|t| {
-                format!(
-                    "- {} {}: {}",
-                    t.key,
-                    t.title,
-                    t.blocked_reason.clone().unwrap_or_default()
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        candidates.extend(section(
-            "Known blockers elsewhere in the project",
-            body,
-            vec![],
-            false,
-        ));
     }
 
     if !task.source_refs.is_empty() {
@@ -289,13 +258,55 @@ mod tests {
                 task_id: None,
             })
             .expect("memory");
-        let packet = build_packet(&store, &project, &task, 6_000).expect("packet");
+        let packet =
+            build_packet(&store, &project, &task, 6_000, ContextLevel::Standard).expect("packet");
         let titles: Vec<&str> = packet.sections.iter().map(|s| s.title.as_str()).collect();
         assert!(titles.contains(&"Previous attempts"));
         assert!(titles.contains(&"Relevant project memory"));
         assert!(packet.render().contains("expected 3 got 2"));
-        let tight = build_packet(&store, &project, &task, 60).expect("packet");
+        let tight =
+            build_packet(&store, &project, &task, 60, ContextLevel::Standard).expect("packet");
         assert!(tight.total_tokens <= 120);
         assert!(!tight.omitted.is_empty());
+        let minimal =
+            build_packet(&store, &project, &task, 6_000, ContextLevel::Minimal).expect("packet");
+        let titles: Vec<&str> = minimal.sections.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, vec!["Previous attempts"]);
+    }
+
+    #[test]
+    fn other_tasks_blockers_and_run_history_stay_out() {
+        let mut store = Store::open_in_memory().expect("store");
+        let project = store
+            .insert_project(&NewProject {
+                name: "Ctx".into(),
+                root_path: "/ctx".into(),
+                ..NewProject::default()
+            })
+            .expect("project");
+        let first = store
+            .create_task(project.id, &NewTask::titled("Audit provider tests"))
+            .expect("task");
+        let second = store
+            .create_task(project.id, &NewTask::titled("Reconcile provider branches"))
+            .expect("task");
+        store
+            .add_memory(&NewMemory {
+                project_id: project.id,
+                kind: MemoryKind::Episodic,
+                title: "CTX-1 blocked".into(),
+                body: "provider tests need Credential Manager".into(),
+                tags: vec![],
+                provenance: Provenance::default(),
+                task_id: Some(first.id),
+            })
+            .expect("memory");
+        let packet =
+            build_packet(&store, &project, &second, 6_000, ContextLevel::Standard).expect("packet");
+        assert!(
+            !packet.render().contains("Credential Manager"),
+            "{}",
+            packet.render()
+        );
     }
 }

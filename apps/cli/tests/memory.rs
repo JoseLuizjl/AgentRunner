@@ -136,7 +136,9 @@ fn context_retrieval_is_progressive() {
         .assert()
         .failure();
     let packet = json_at(&sandbox, "alpha", &["context", "show"]);
-    assert!(packet["packet"]["total_tokens"].as_u64().expect("tokens") > 0);
+    // A new task with no earlier attempts, prerequisites or matching memory needs nothing beyond
+    // the task itself; the agent reads the repository on its own.
+    assert_eq!(packet["packet"]["total_tokens"].as_u64(), Some(0), "{packet}");
     let handoff = json_at(&sandbox, "alpha", &["context", "handoff"]);
     assert!(
         handoff["handoff"]

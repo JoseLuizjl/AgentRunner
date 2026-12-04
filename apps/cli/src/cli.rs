@@ -864,6 +864,12 @@ pub enum ContextCommand {
         task: Option<String>,
         #[arg(long, default_value_t = 6000)]
         budget: usize,
+        #[arg(
+            long,
+            value_parser = ["minimal", "standard"],
+            help = "Context level; defaults to the project's or runs.context"
+        )]
+        level: Option<String>,
     },
     #[command(about = "Search memories, documents and tasks; returns references to expand")]
     Search {
