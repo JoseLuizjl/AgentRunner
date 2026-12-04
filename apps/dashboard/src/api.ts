@@ -33,10 +33,12 @@ export interface TaskRow {
   attempts: number;
   max_attempts: number;
   blocked_reason: string | null;
+  blocker_kind?: string | null;
   completion_source: string | null;
   depends_on: string[];
   blocks: number;
   milestone_id: number | null;
+  milestone?: { key: string; title: string };
   updated_at: string;
   completed_at: string | null;
   session?: { provider: string; started_at: string };

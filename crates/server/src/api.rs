@@ -280,6 +280,7 @@ fn task_row(
         "attempts": task.attempts,
         "max_attempts": task.max_attempts,
         "blocked_reason": task.blocked_reason,
+        "blocker_kind": task.blocker_kind,
         "completion_source": task.completion_source,
         "depends_on": graph.dependencies_of(task.id).filter_map(|id| keys.get(&id).cloned()).collect::<Vec<_>>(),
         "blocks": graph.dependents_of(task.id).count(),
@@ -394,10 +395,18 @@ async fn tasks(State(state): State<ServerState>, UrlPath(slug): UrlPath<String>)
         let scheduler = Scheduler::new(&tasks, &graph);
         let keys: HashMap<i64, String> = tasks.iter().map(|t| (t.id, t.key.clone())).collect();
         let sessions = store.list_sessions(Some(project.id), 200)?;
+        let milestones: HashMap<i64, Value> = store
+            .list_milestones(project.id)?
+            .into_iter()
+            .map(|m| (m.id, json!({ "key": m.key, "title": m.title })))
+            .collect();
         let rows: Vec<Value> = tasks
             .iter()
             .map(|t| {
                 let mut row = task_row(t, &scheduler, &keys, &graph);
+                if let Some(milestone) = t.milestone_id.and_then(|id| milestones.get(&id)) {
+                    row["milestone"] = milestone.clone();
+                }
                 if let Some(session) = sessions
                     .iter()
                     .find(|s| s.task_id == Some(t.id) && s.status == SessionStatus::Running)
@@ -428,7 +437,11 @@ async fn roadmap(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
     with_store(&state, move |store| {
         let project = store.find_project(&slug)?;
         let tasks = store.list_tasks(project.id, &TaskFilter::default())?;
-        let entry = |t: &Task| json!({ "key": t.key, "title": t.title, "status": t.status, "blocked_reason": t.blocked_reason, "priority": t.priority });
+        let graph = store.task_graph(project.id)?;
+        let scheduler = Scheduler::new(&tasks, &graph);
+        let keys: HashMap<i64, String> = tasks.iter().map(|t| (t.id, t.key.clone())).collect();
+        let entry = |t: &Task| task_row(t, &scheduler, &keys, &graph);
+        let critical_path: Vec<String> = organizer::graph_view(store, &project)?.critical_path;
         let mut phases: Vec<Value> = store
             .list_milestones(project.id)?
             .iter()
@@ -451,7 +464,7 @@ async fn roadmap(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
             })
             .collect();
         let requirements = store.list_requirements(project.id)?;
-        Ok(json!({ "phases": phases, "features": features, "requirements": requirements }))
+        Ok(json!({ "phases": phases, "features": features, "requirements": requirements, "critical_path": critical_path }))
     })
     .await
 }
