@@ -64,7 +64,7 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
     } else {
         let _ = writeln!(
             out,
-            "When you finish, Agent Runner inspects the changes and runs these commands independently:\n"
+            "After the session, Agent Runner runs these commands itself, outside your sandbox (they are skipped when only documentation changed):\n"
         );
         for gate in inputs.gates {
             let optional = if gate.required {
@@ -76,7 +76,7 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
         }
         let _ = writeln!(
             out,
-            "\nThe task only counts as done when the required commands pass. Run them yourself before reporting completion.\n"
+            "\nCheck your work the way you normally would. If a check fails only because of your environment (missing credentials, no network, a sandbox restriction), don't report the task blocked for that; mention it in the summary.\n"
         );
     }
     let _ = writeln!(out, "## Rules\n");
@@ -105,7 +105,7 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
     }
     let _ = writeln!(
         out,
-        "- If you need a human decision, credentials or access you do not have, stop and report the task as blocked."
+        "- If the task itself needs a human decision, credentials or access you do not have, stop and report it as blocked."
     );
     let _ = writeln!(out, "\n## Final report\n");
     let _ = writeln!(
@@ -170,6 +170,7 @@ mod tests {
             continuations: 0,
             not_before: None,
             blocked_reason: None,
+            blocker_kind: None,
             lease_owner: None,
             lease_expires_at: None,
             completion_source: None,

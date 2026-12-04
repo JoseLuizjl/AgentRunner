@@ -46,6 +46,10 @@ enum Step {
     },
     Claim,
     Say(&'static str),
+    Custom {
+        file: &'static str,
+        message: String,
+    },
 }
 
 struct FakeAgent {
@@ -125,6 +129,15 @@ impl AgentExecutor for FakeAgent {
                 ExecutionOutcome {
                     succeeded: true,
                     final_message: Some(report("completed", &format!("wrote {file}"))),
+                    files_touched: vec![file.to_string()],
+                    ..ExecutionOutcome::default()
+                }
+            }
+            Step::Custom { file, message } => {
+                std::fs::write(request.cwd.join(file), "content").expect("write");
+                ExecutionOutcome {
+                    succeeded: true,
+                    final_message: Some(message),
                     files_touched: vec![file.to_string()],
                     ..ExecutionOutcome::default()
                 }
@@ -419,11 +432,18 @@ fn scenario_c_executes_dependent_tasks_with_verification_and_retry() {
     let (run, notices, prompts) = run_with(&mut h, agent, options, RunBudget::default());
     assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
     assert_eq!(run.exit_reason, Some(ExitReason::ScopeComplete));
-    for id in [schema, api, docs] {
+    for id in [schema, api] {
         let task = h.store.task(id).expect("task");
         assert_eq!(task.status, TaskStatus::Completed);
         assert_eq!(task.completion_source, Some(CompletionSource::Verified));
     }
+    let docs_task = h.store.task(docs).expect("task");
+    assert_eq!(docs_task.status, TaskStatus::Completed);
+    assert_eq!(
+        docs_task.completion_source,
+        Some(CompletionSource::AgentReported),
+        "gates are skipped when only documentation changed"
+    );
     let schema_task = h.store.task(schema).expect("task");
     assert_eq!(
         schema_task.attempts, 0,
@@ -1567,4 +1587,74 @@ fn a_target_branch_checked_out_by_the_user_is_refused() {
         .err()
         .expect("refused");
     assert!(error.to_string().contains("checked out"), "{error}");
+}
+
+fn blocked_report(blocker: &str) -> String {
+    format!(
+        "Done.\n```agent-runner-result\n{{\"status\":\"blocked\",\"summary\":\"wrote it\",\"blocker\":\"{blocker}\"}}\n```"
+    )
+}
+
+#[test]
+fn sandbox_only_blockers_are_verified_outside_the_agent() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    let task = add_task(&mut h, "Provider tests", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![Step::Custom {
+        file: "provider.rs",
+        message: blocked_report(
+            "cargo test failed with OS error 1312: the logon session can't use Credential Manager",
+        ),
+    }]);
+    let (run, notices, _) = run_with(&mut h, agent, DriveOptions::default(), RunBudget::default());
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(task).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.completion_source, Some(CompletionSource::Verified));
+}
+
+#[test]
+fn blocked_tasks_keep_their_kind_and_repeated_shared_blockers_stop_the_run() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    let first = add_task(&mut h, "First", Priority::High, None, 1);
+    let second = add_task(&mut h, "Second", Priority::High, None, 1);
+    let third = add_task(&mut h, "Third", Priority::High, None, 1);
+    let agent = FakeAgent::new(vec![
+        Step::Custom {
+            file: "first.md",
+            message: blocked_report("the GitHub CLI is unreachable from this session"),
+        },
+        Step::Custom {
+            file: "second.md",
+            message: blocked_report("no network access to reach the GitHub API"),
+        },
+        Step::Complete {
+            file: "third.rs",
+            remove: None,
+        },
+    ]);
+    let (run, notices, prompts) =
+        run_with(&mut h, agent, DriveOptions::default(), RunBudget::default());
+    assert_eq!(
+        run.exit_reason,
+        Some(ExitReason::EnvironmentBlocked),
+        "{notices:?}"
+    );
+    assert_eq!(
+        prompts.len(),
+        2,
+        "no third session after the same blocker twice"
+    );
+    for id in [first, second] {
+        let task = h.store.task(id).expect("task");
+        assert_eq!(task.status, TaskStatus::Blocked);
+        assert_eq!(
+            task.blocker_kind,
+            Some(agent_runner_core::BlockerKind::Network)
+        );
+    }
+    assert_eq!(status(&h, third), TaskStatus::Pending);
+    assert_eq!(
+        run.consecutive_no_progress, 0,
+        "blocked sessions that wrote files made progress"
+    );
 }

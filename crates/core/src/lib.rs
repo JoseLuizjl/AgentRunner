@@ -22,7 +22,7 @@ pub use run::{
     SessionStatus, Usage, UsageSource, Verification,
 };
 pub use scheduler::{Readiness, Scheduler};
-pub use task::{CompletionSource, Priority, Task, TaskKind, TaskStatus};
+pub use task::{BlockerKind, CompletionSource, Priority, Task, TaskKind, TaskStatus};
 
 pub fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now()

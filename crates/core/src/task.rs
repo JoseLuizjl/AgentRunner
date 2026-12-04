@@ -19,6 +19,98 @@ string_enum! {
 }
 
 string_enum! {
+    /// What a blocked task is waiting for, so runs and the dashboard can tell environment
+    /// problems from decisions only a person can make.
+    pub enum BlockerKind {
+        Credentials => "credentials",
+        Network => "network",
+        Environment => "environment",
+        MissingTool => "missing_tool",
+        Approval => "approval",
+        Conflict => "conflict",
+        Other => "other",
+    }
+}
+
+impl BlockerKind {
+    /// Classifies a free-text blocker. Approval and network are checked first because they
+    /// can't be worked around by running a check somewhere else.
+    pub fn classify(text: &str) -> BlockerKind {
+        let text = text.to_lowercase();
+        let any = |words: &[&str]| words.iter().any(|word| text.contains(word));
+        if any(&[
+            "approval",
+            "human decision",
+            "your decision",
+            "confirm with",
+            "authorization from",
+        ]) {
+            BlockerKind::Approval
+        } else if any(&[
+            "network",
+            "github cli",
+            "github api",
+            "reachable",
+            "unreachable",
+            "could not resolve",
+            "connection refused",
+            "offline",
+            "dns",
+            "internet",
+        ]) {
+            BlockerKind::Network
+        } else if any(&[
+            "credential",
+            "logon session",
+            "1312",
+            "keyring",
+            "keychain",
+            "secret service",
+        ]) {
+            BlockerKind::Credentials
+        } else if any(&[
+            "not installed",
+            "command not found",
+            "is not recognized",
+            "no such tool",
+        ]) {
+            BlockerKind::MissingTool
+        } else if any(&[
+            "sandbox",
+            "permission denied",
+            "access is denied",
+            "not permitted",
+            "elevat",
+            "read-only file system",
+        ]) {
+            BlockerKind::Environment
+        } else {
+            BlockerKind::Other
+        }
+    }
+
+    /// Blockers that come from where the agent ran rather than from the task itself, which
+    /// Agent Runner can work around by running verification on the host.
+    pub fn is_agent_environment(self) -> bool {
+        matches!(
+            self,
+            BlockerKind::Credentials | BlockerKind::Environment | BlockerKind::MissingTool
+        )
+    }
+
+    /// Restrictions that would block any task in the same run the same way.
+    pub fn is_shared(self) -> bool {
+        matches!(
+            self,
+            BlockerKind::Credentials
+                | BlockerKind::Network
+                | BlockerKind::Environment
+                | BlockerKind::MissingTool
+        )
+    }
+}
+
+string_enum! {
     pub enum Priority {
         Critical => "critical",
         High => "high",
@@ -136,6 +228,8 @@ pub struct Task {
     pub continuations: u32,
     pub not_before: Option<DateTime<Utc>>,
     pub blocked_reason: Option<String>,
+    #[serde(default)]
+    pub blocker_kind: Option<BlockerKind>,
     pub lease_owner: Option<String>,
     pub lease_expires_at: Option<DateTime<Utc>>,
     pub completion_source: Option<CompletionSource>,
@@ -158,6 +252,40 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_real_blocker_reports() {
+        let cases = [
+            (
+                "Three provider tests require a Windows logon session that can write to Credential Manager. Reachable GitHub CLI access is also required to verify the four referenced PRs.",
+                BlockerKind::Network,
+            ),
+            (
+                "Run cargo test --workspace from a Windows logon session that can write to Credential Manager. Three provider tests failed with OS error 1312.",
+                BlockerKind::Credentials,
+            ),
+            (
+                "cmake is not installed on this machine",
+                BlockerKind::MissingTool,
+            ),
+            (
+                "the sandbox denied writing outside the workspace",
+                BlockerKind::Environment,
+            ),
+            (
+                "needs your decision on the storage format",
+                BlockerKind::Approval,
+            ),
+            ("the spec contradicts itself", BlockerKind::Other),
+        ];
+        for (text, kind) in cases {
+            assert_eq!(BlockerKind::classify(text), kind, "{text}");
+        }
+        assert!(BlockerKind::Credentials.is_agent_environment());
+        assert!(!BlockerKind::Network.is_agent_environment());
+        assert!(BlockerKind::Network.is_shared());
+        assert!(!BlockerKind::Approval.is_shared());
+    }
 
     #[test]
     fn terminal_states_only_reopen() {

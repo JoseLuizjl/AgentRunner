@@ -7,8 +7,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agent_runner_config::{AppPaths, ProjectConfig, VerificationCommand};
 use agent_runner_core::text::{excerpt, normalized_hash};
 use agent_runner_core::{
-    Checkpoint, CompletionSource, ExitReason, MemoryKind, Project, Provenance, Run, RunBudget,
-    RunScope, RunStatus, SessionOrigin, SessionStatus, Task, TaskKind, TaskStatus,
+    BlockerKind, Checkpoint, CompletionSource, ExitReason, MemoryKind, Project, Provenance, Run,
+    RunBudget, RunScope, RunStatus, SessionOrigin, SessionStatus, Task, TaskKind, TaskStatus,
 };
 use agent_runner_git::Git;
 use agent_runner_process::CancelFlag;
@@ -134,6 +134,11 @@ enum Iteration {
     Completed,
     Continued,
     Attempted,
+    Blocked {
+        progressed: bool,
+        kind: BlockerKind,
+        reason: String,
+    },
     Skipped,
     Transient(Failure),
     Stop,
@@ -233,6 +238,23 @@ pub fn resolve_target_branch(
         .filter_map(|run| run.scope.target_branch)
         .collect();
     isolation::choose_target_branch(project, kind, &title, &earlier)
+}
+
+const DOCUMENTATION_EXTENSIONS: &[&str] = &[
+    "md", "markdown", "mdx", "rst", "adoc", "txt", "png", "jpg", "jpeg", "gif", "svg", "webp",
+];
+
+/// Changes to these files can't break a build or a test suite, so build and test gates are
+/// skipped when a session touched nothing else.
+fn is_documentation(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with("cmakelists.txt") || lower.ends_with("requirements.txt") {
+        return false;
+    }
+    Path::new(&lower)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| DOCUMENTATION_EXTENSIONS.contains(&ext))
 }
 
 fn commit_prefix(kind: TaskKind) -> &'static str {
@@ -433,6 +455,7 @@ fn run_loop(
 ) -> EngineResult<(RunStatus, ExitReason, String)> {
     let started = Instant::now();
     let mut usage_waits = 0u32;
+    let mut last_shared_blocker: Option<BlockerKind> = None;
     loop {
         let run = engine.store.run(run_id)?;
         if run.stop_requested || cancel.is_cancelled() {
@@ -597,6 +620,7 @@ fn run_loop(
             Iteration::Completed => (1, true),
             Iteration::Continued => (0, true),
             Iteration::Attempted => (0, false),
+            Iteration::Blocked { progressed, .. } => (0, *progressed),
             _ => (0, true),
         };
         let no_progress = if progress {
@@ -621,10 +645,26 @@ fn run_loop(
                 engine.store.set_run_auto_resumes(run_id, 0)?;
             }
         }
+        if let Iteration::Blocked { kind, reason, .. } = &iteration {
+            if kind.is_shared() && last_shared_blocker == Some(*kind) {
+                return Ok((
+                    RunStatus::Stopped,
+                    ExitReason::EnvironmentBlocked,
+                    format!(
+                        "stopped after two tasks in a row were blocked by the same {} problem ({reason}); fix it and start the run again",
+                        kind.as_str().replace('_', " ")
+                    ),
+                ));
+            }
+            last_shared_blocker = kind.is_shared().then_some(*kind);
+        } else if !matches!(iteration, Iteration::Skipped) {
+            last_shared_blocker = None;
+        }
         match iteration {
             Iteration::Completed
             | Iteration::Continued
             | Iteration::Attempted
+            | Iteration::Blocked { .. }
             | Iteration::Skipped => {}
             Iteration::Stop => {
                 return Ok((
@@ -1401,7 +1441,28 @@ fn run_task(
     }
 
     let changed = workspace.changed_files(&outcome.files_touched);
-    let report = parse_report(outcome.final_message.as_deref());
+    let mut report = parse_report(outcome.final_message.as_deref());
+    let gates = if !gates.is_empty()
+        && !changed.is_empty()
+        && changed.iter().all(|file| is_documentation(file))
+    {
+        event(
+            engine.store,
+            project,
+            run_id,
+            Some(&task),
+            Some(&session.id),
+            "verification.skipped",
+            format!(
+                "{} changed only documentation; build and test commands were not run",
+                task.key
+            ),
+            serde_json::json!({ "files": changed }),
+        );
+        Vec::new()
+    } else {
+        gates
+    };
     let progressed = workspace.progressed(&changed);
     let continuation_limit = config.execution.max_continuations;
     let can_continue = progressed && task.continuations < continuation_limit;
@@ -1505,6 +1566,31 @@ fn run_task(
         };
     }
 
+    if report.status == ReportedStatus::Blocked {
+        let reason = report
+            .blocker
+            .clone()
+            .or(report.summary.clone())
+            .unwrap_or_default();
+        let kind = BlockerKind::classify(&reason);
+        if kind.is_agent_environment() && progressed && !gates.is_empty() {
+            event(
+                engine.store,
+                project,
+                run_id,
+                Some(&task),
+                Some(&session.id),
+                "task.blocker_checked",
+                format!(
+                    "{} was reported blocked by the agent's environment ({reason}); running verification outside the agent instead",
+                    task.key
+                ),
+                serde_json::json!({ "reason": reason, "kind": kind }),
+            );
+            report.status = ReportedStatus::Completed;
+        }
+    }
+
     match report.status {
         ReportedStatus::Blocked => {
             let reason = report
@@ -1512,6 +1598,7 @@ fn run_task(
                 .clone()
                 .or(report.summary.clone())
                 .unwrap_or_else(|| "agent reported a blocker".into());
+            let kind = BlockerKind::classify(&reason);
             engine.store.transition_task(
                 task.id,
                 TaskStatus::Blocked,
@@ -1520,6 +1607,7 @@ fn run_task(
                 Some(run_id),
                 None,
             )?;
+            engine.store.set_blocker_kind(task.id, Some(kind))?;
             engine.store.add_memory(&NewMemory {
                 project_id: project.id,
                 kind: MemoryKind::Episodic,
@@ -1553,13 +1641,17 @@ fn run_task(
                 Some(&session.id),
                 "task.blocked",
                 format!("{} blocked: {reason}", task.key),
-                serde_json::json!({ "reason": reason }),
+                serde_json::json!({ "reason": reason, "kind": kind, "preserved_changes": progressed }),
             );
             (engine.notify)(&Notice::TaskBlocked {
                 key: task.key.clone(),
+                reason: reason.clone(),
+            });
+            return Ok(Iteration::Blocked {
+                progressed,
+                kind,
                 reason,
             });
-            return Ok(Iteration::Attempted);
         }
         ReportedStatus::Failed => {
             let reason = report
@@ -1875,6 +1967,9 @@ fn run_task(
                     Some(run_id),
                     None,
                 )?;
+                engine
+                    .store
+                    .set_blocker_kind(task.id, Some(BlockerKind::Conflict))?;
                 event(
                     engine.store,
                     project,
@@ -1883,13 +1978,17 @@ fn run_task(
                     Some(&session.id),
                     "task.blocked",
                     format!("{} blocked: {reason}", task.key),
-                    serde_json::json!({ "conflicts": files }),
+                    serde_json::json!({ "conflicts": files, "kind": BlockerKind::Conflict }),
                 );
                 (engine.notify)(&Notice::TaskBlocked {
                     key: task.key.clone(),
+                    reason: reason.clone(),
+                });
+                return Ok(Iteration::Blocked {
+                    progressed: true,
+                    kind: BlockerKind::Conflict,
                     reason,
                 });
-                return Ok(Iteration::Attempted);
             }
         }
     }
