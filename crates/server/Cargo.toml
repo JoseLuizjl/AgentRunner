@@ -12,6 +12,7 @@ agent-runner-config.workspace = true
 agent-runner-core.workspace = true
 agent-runner-engine.workspace = true
 agent-runner-git.workspace = true
+agent-runner-providers.workspace = true
 agent-runner-store.workspace = true
 axum = "0.8.9"
 chrono.workspace = true

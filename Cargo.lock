@@ -153,6 +153,7 @@ dependencies = [
  "agent-runner-core",
  "agent-runner-engine",
  "agent-runner-git",
+ "agent-runner-providers",
  "agent-runner-store",
  "axum",
  "chrono",

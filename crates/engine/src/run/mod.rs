@@ -12,6 +12,7 @@ use agent_runner_core::{
 };
 use agent_runner_git::Git;
 use agent_runner_process::CancelFlag;
+use agent_runner_providers::instructions::InstructionSettings;
 use agent_runner_providers::{
     AgentExecutor, ExecutionOutcome, ExecutionRequest, Failure, FailureKind, ProviderEvent,
 };
@@ -25,6 +26,7 @@ pub use prompt::{PromptInputs, build_task_prompt};
 pub use supervisor::{STALE_AFTER, Supervisor};
 
 use crate::context::{self, DEFAULT_BUDGET_TOKENS};
+use crate::instructions::ProviderInstructions;
 use crate::isolation::{self, Integration};
 use crate::organizer;
 use crate::report::{ReportedStatus, parse_report};
@@ -51,6 +53,8 @@ pub struct DriveOptions {
     pub max_usage_limit_waits: u32,
     pub context_budget_tokens: usize,
     pub context: ContextLevel,
+    /// The user's provider settings that change which instruction files a provider reads.
+    pub instruction_settings: InstructionSettings,
     pub workflow_instructions: Option<String>,
     pub retry_base: chrono::Duration,
 }
@@ -64,6 +68,7 @@ impl Default for DriveOptions {
             max_usage_limit_waits: 6,
             context_budget_tokens: DEFAULT_BUDGET_TOKENS,
             context: ContextLevel::Standard,
+            instruction_settings: InstructionSettings::default(),
             workflow_instructions: None,
             retry_base: chrono::Duration::seconds(30),
         }
@@ -1397,6 +1402,10 @@ fn run_task(
         &task,
         options.context_budget_tokens,
         config.execution.context.unwrap_or(options.context),
+        Some(ProviderInstructions {
+            provider: executor.id(),
+            settings: &options.instruction_settings,
+        }),
     )?;
     let continuation = continuation_brief(engine.store, project, &task)?;
     let prompt = build_task_prompt(&PromptInputs {

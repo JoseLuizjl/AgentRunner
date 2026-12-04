@@ -28,6 +28,7 @@ fn is_instruction_file(name: &str, parent: &str) -> bool {
     matches!(
         name,
         "AGENTS.md"
+            | "AGENTS.override.md"
             | "CLAUDE.md"
             | "CLAUDE.local.md"
             | "GEMINI.md"
@@ -57,7 +58,9 @@ pub fn classify(relative: &Path) -> Option<DocumentKind> {
             .skip(1)
             .any(|component| component == directory)
     };
-    if is_instruction_file(name, parent) {
+    if is_instruction_file(name, parent)
+        || (parent == "rules" && within(".claude") && lower.ends_with(".md"))
+    {
         return Some(DocumentKind::Instructions);
     }
     let extension = relative
@@ -182,6 +185,15 @@ pub fn discover_documents(root: &Path, exclusions: &[String]) -> Vec<DiscoveredD
         if cursor_rules.is_dir() {
             candidates.extend(list_files(&cursor_rules));
         }
+        let claude = entry.path.join(".claude");
+        for name in ["CLAUDE.md", "AGENTS.md"] {
+            if claude.join(name).is_file() {
+                candidates.push(claude.join(name));
+            }
+        }
+        if claude.join("rules").is_dir() {
+            candidates.extend(list_files(&claude.join("rules")));
+        }
         candidates.len() < MAX_DOCUMENTS * 20
     });
     candidates.sort();
@@ -214,6 +226,8 @@ mod tests {
             ("sub/CLAUDE.md", Some(DocumentKind::Instructions)),
             (".cursor/rules/style.mdc", Some(DocumentKind::Instructions)),
             ("docs/adr/0001-store.md", Some(DocumentKind::Decision)),
+            (".claude/rules/testing.md", Some(DocumentKind::Instructions)),
+            ("docs/rules/naming.md", Some(DocumentKind::Document)),
             ("GUIDE/phase-1.md", Some(DocumentKind::Guide)),
             ("docs/ROADMAP.md", Some(DocumentKind::Roadmap)),
             ("prompts/build.md", Some(DocumentKind::Prompt)),
@@ -235,6 +249,10 @@ mod tests {
         std::fs::write(root.join("node_modules/pkg/README.md"), "# Dep").expect("write");
         std::fs::create_dir_all(root.join(".github")).expect("mkdir");
         std::fs::write(root.join(".github/copilot-instructions.md"), "Use tabs").expect("write");
+        std::fs::create_dir_all(root.join(".claude/rules")).expect("mkdir");
+        std::fs::write(root.join(".claude/CLAUDE.md"), "Claude only").expect("write");
+        std::fs::write(root.join(".claude/rules/testing.md"), "Run tests").expect("write");
+        std::fs::write(root.join("AGENTS.override.md"), "Local").expect("write");
         let documents = discover_documents(root, &[]);
         let paths: Vec<&str> = documents
             .iter()
@@ -242,6 +260,17 @@ mod tests {
             .collect();
         assert!(paths.contains(&"README.md"));
         assert!(paths.contains(&".github/copilot-instructions.md"));
+        for instructions in [
+            ".claude/CLAUDE.md",
+            ".claude/rules/testing.md",
+            "AGENTS.override.md",
+        ] {
+            let found = documents
+                .iter()
+                .find(|doc| doc.relative_path == instructions)
+                .unwrap_or_else(|| panic!("{instructions} in {paths:?}"));
+            assert_eq!(found.kind, DocumentKind::Instructions);
+        }
         assert!(!paths.iter().any(|path| path.contains("node_modules")));
         let readme = documents
             .iter()

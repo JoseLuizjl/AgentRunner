@@ -6,6 +6,7 @@ import { compactNumber, projectsSentence, relative } from "./format";
 import { href, parseRoute } from "./hooks";
 import { parseBlocks, safeHref } from "./markdown";
 import { eventState, phaseName, verificationLabel } from "./views/Overview";
+import { loadingLabel, pointerSummary } from "./views/Knowledge";
 import { taskDetail } from "./views/Roadmap";
 import { cardDetail, groupOf, matches, sortTasks } from "./views/Tasks";
 
@@ -146,5 +147,20 @@ describe("dashboard actions", () => {
     expect(runSentence({ ...run, stop_requested: true })).toBe("Stopping after the current session");
     expect(runSentence({ ...run, status: "waiting", wait_reason: "usage limit" })).toBe("usage limit");
     expect(runSentence({ ...run, status: "paused" })).toBe("Paused");
+  });
+});
+
+describe("agent instructions", () => {
+  const file = { path: "AGENTS.md", size_bytes: 10, loading: "at_start" as const, reason: "Read at start", same_as: null, pointed_to: false };
+  it("labels how a provider loads each file", () => {
+    expect(loadingLabel("in_directory")).toBe("Read in its directory");
+    expect(loadingLabel("undocumented")).toBe("Undocumented");
+  });
+  it("explains why Agent Runner adds nothing", () => {
+    const report = { provider: "codex", context: "standard" as const, files: [file], user_files: [], prompt_pointer: null };
+    expect(pointerSummary(report)).toContain("reads every instruction file");
+    expect(pointerSummary({ ...report, files: [] })).toContain("no instruction files");
+    expect(pointerSummary({ ...report, context: "minimal" })).toContain("minimal");
+    expect(pointerSummary({ ...report, prompt_pointer: "Read CLAUDE.md" })).toBe("Read CLAUDE.md");
   });
 });

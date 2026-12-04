@@ -178,6 +178,7 @@ button.link { background: none; border: 0; padding: 0; cursor: pointer; }
 .phase-progress progress { width: 100%; }
 .row .meta { color: var(--faint); font-size: 13px; white-space: nowrap; text-align: right; }
 .row .side { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.row .side.tone-accent { color: var(--accent); }
 .key { font: 12px/18px var(--mono); color: var(--faint); min-width: 64px; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .timeline .row.step { align-items: flex-start; }

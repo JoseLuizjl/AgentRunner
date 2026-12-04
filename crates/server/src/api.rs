@@ -118,6 +118,7 @@ pub fn routes() -> Router<ServerState> {
         .route("/projects/{slug}/repository", get(repository))
         .route("/projects/{slug}/knowledge", get(knowledge_view))
         .route("/projects/{slug}/document", get(document))
+        .route("/projects/{slug}/instructions", get(instructions))
         .route("/sessions", get(sessions))
         .route("/sessions/{id}", get(session))
         .route("/sessions/{id}/events", get(session_events))
@@ -645,6 +646,54 @@ async fn session_events(
             store.session_events(&session.id, query.after.unwrap_or(0), SESSION_EVENT_PAGE)?;
         let more = events.len() == SESSION_EVENT_PAGE;
         Ok(json!({ "events": events, "more": more }))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ProviderQuery {
+    provider: Option<String>,
+}
+
+/// Instruction files of a project as one provider sees them. Provider settings are read from the
+/// user's configuration on each request, so edits show up without restarting the dashboard.
+async fn instructions(
+    State(state): State<ServerState>,
+    UrlPath(slug): UrlPath<String>,
+    Query(query): Query<ProviderQuery>,
+) -> ApiResult {
+    let paths = state.paths.clone();
+    with_store(&state, move |store| {
+        let project = store.find_project(&slug)?;
+        let config = agent_runner_config::AppConfig::load(&paths.config_file()).unwrap_or_default();
+        let providers = agent_runner_providers::provider_names(&config);
+        let chosen = query
+            .provider
+            .or_else(|| config.default_provider.clone())
+            .unwrap_or_else(|| providers[0].clone());
+        let adapter =
+            agent_runner_providers::adapter_id(&chosen, &config).unwrap_or_else(|| chosen.clone());
+        let level = agent_runner_config::ProjectConfig::load_for(
+            &paths,
+            &project.slug,
+            Path::new(&project.root_path),
+        )
+        .ok()
+        .and_then(|loaded| loaded.config.execution.context)
+        .unwrap_or(config.runs.context);
+        let settings =
+            agent_runner_providers::instructions::InstructionSettings::from_environment();
+        let report = agent_runner_engine::instructions::instruction_report(
+            store,
+            &project,
+            agent_runner_engine::instructions::ProviderInstructions {
+                provider: &adapter,
+                settings: &settings,
+            },
+            level,
+            agent_runner_providers::instructions::global_instruction_files(&adapter),
+        )?;
+        Ok(json!({ "provider": chosen, "providers": providers, "report": report }))
     })
     .await
 }

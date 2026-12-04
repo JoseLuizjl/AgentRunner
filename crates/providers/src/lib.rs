@@ -4,6 +4,7 @@ mod classify;
 mod claude;
 pub mod codex;
 mod command;
+pub mod instructions;
 mod types;
 
 use std::fs::File;
@@ -81,6 +82,14 @@ fn adapter_for(name: &str, config: &ProviderConfig) -> Result<Box<dyn Adapter>, 
             name: name.to_string(),
         }),
     }
+}
+
+/// The adapter a configured provider name runs with (`agy` is Antigravity, and a provider can
+/// name its kind), which decides how it loads instruction files.
+pub fn adapter_id(name: &str, config: &AppConfig) -> Option<String> {
+    adapter_for(name, &config.provider(name))
+        .ok()
+        .map(|adapter| adapter.id().to_string())
 }
 
 pub fn resolve(name: &str, config: &AppConfig) -> Result<CliAgent, ProviderError> {
