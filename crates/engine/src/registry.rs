@@ -4,7 +4,7 @@ use agent_runner_core::{Project, ProjectState, Workspace};
 use agent_runner_discovery::{
     DetectedProject, WalkOptions, discover_documents, inspect_project, scan_workspace,
 };
-use agent_runner_store::{NewComponent, NewDocument, NewProject, Store};
+use agent_runner_store::{NewComponent, NewDocument, NewProject, Store, StoreError};
 use serde::Serialize;
 
 use crate::{EngineError, EngineResult};
@@ -173,6 +173,53 @@ pub fn refresh_project(store: &mut Store, project: &Project) -> EngineResult<Ind
     sync_detection(store, project, &detected)
 }
 
+/// Archiving and removal wait for runs to finish, so no worker is left writing to a project that
+/// disappeared from under it.
+fn ensure_no_unfinished_runs(store: &Store, project: &Project, action: &str) -> EngineResult<()> {
+    let unfinished = store
+        .list_runs(Some(project.id), &[], usize::MAX)?
+        .into_iter()
+        .filter(|run| !run.status.is_finished())
+        .count();
+    if unfinished > 0 {
+        return Err(EngineError::Store(StoreError::Conflict(format!(
+            "{} has {unfinished} unfinished run(s); stop them with `agent-runner stop` before you {action} it",
+            project.slug
+        ))));
+    }
+    Ok(())
+}
+
+/// Hides a project from lists and the daemon and stops it from starting runs. Its tasks, memory
+/// and history stay as they are.
+pub fn archive_project(store: &mut Store, project: &Project) -> EngineResult<Project> {
+    ensure_no_unfinished_runs(store, project, "archive")?;
+    store.set_project_state(project.id, ProjectState::Archived)?;
+    Ok(store.project(project.id)?)
+}
+
+pub fn restore_project(store: &mut Store, project: &Project) -> EngineResult<Project> {
+    if project.state != ProjectState::Archived {
+        return Err(EngineError::Invalid(format!(
+            "{} is not archived",
+            project.slug
+        )));
+    }
+    let state = if Path::new(&project.root_path).is_dir() {
+        ProjectState::Active
+    } else {
+        ProjectState::Missing
+    };
+    store.set_project_state(project.id, state)?;
+    Ok(store.project(project.id)?)
+}
+
+/// Deletes the project's records from Agent Runner. Files in the project folder are never touched.
+pub fn remove_project(store: &mut Store, project: &Project) -> EngineResult<()> {
+    ensure_no_unfinished_runs(store, project, "remove")?;
+    Ok(store.remove_project(project.id)?)
+}
+
 pub fn reconcile_missing(store: &mut Store) -> EngineResult<Vec<Project>> {
     let mut missing = Vec::new();
     for project in store.list_projects()? {
@@ -254,6 +301,63 @@ mod tests {
         let path = root.join(relative);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
         std::fs::write(path, contents).expect("write");
+    }
+
+    #[test]
+    fn archived_projects_keep_their_data_and_start_no_runs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "shop/README.md", "# Shop");
+        let mut store = Store::open_in_memory().expect("store");
+        let project = register_project(&mut store, &dir.path().join("shop"), None, None)
+            .expect("register")
+            .project;
+        let task = store
+            .create_task(
+                project.id,
+                &agent_runner_store::NewTask::titled("Take payments"),
+            )
+            .expect("task");
+        let request = crate::run::RunRequest {
+            provider: "codex".into(),
+            scope: Default::default(),
+            budget: Default::default(),
+            workflow: "default".into(),
+            allow_provider_fallback: false,
+        };
+        let run = crate::run::create_run(&mut store, &project, &request).expect("run");
+        assert!(
+            matches!(
+                archive_project(&mut store, &project),
+                Err(EngineError::Store(StoreError::Conflict(_)))
+            ),
+            "a queued run blocks archiving"
+        );
+        assert!(remove_project(&mut store, &project).is_err());
+        store
+            .finish_run(
+                &run.id,
+                agent_runner_core::RunStatus::Stopped,
+                agent_runner_core::ExitReason::StopRequested,
+            )
+            .expect("finish");
+
+        let archived = archive_project(&mut store, &project).expect("archive");
+        assert_eq!(archived.state, ProjectState::Archived);
+        assert!(matches!(
+            crate::run::create_run(&mut store, &archived, &request),
+            Err(EngineError::Invalid(_))
+        ));
+        assert_eq!(
+            store.task(task.id).expect("task kept").title,
+            "Take payments"
+        );
+
+        let restored = restore_project(&mut store, &archived).expect("restore");
+        assert_eq!(restored.state, ProjectState::Active);
+        assert!(restore_project(&mut store, &restored).is_err());
+        remove_project(&mut store, &restored).expect("remove");
+        assert!(store.project(project.id).is_err());
+        assert!(dir.path().join("shop/README.md").exists(), "files stay");
     }
 
     #[test]

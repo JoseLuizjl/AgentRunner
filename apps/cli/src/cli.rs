@@ -435,6 +435,12 @@ pub enum ProjectCommand {
         revoke: bool,
     },
     #[command(
+        about = "Archive a project: hide it from lists and stop it from starting runs, keeping all its data"
+    )]
+    Archive { project: String },
+    #[command(about = "Restore an archived project")]
+    Restore { project: String },
+    #[command(
         about = "Unregister a project and delete its Agent Runner data (source files are untouched)"
     )]
     Remove {

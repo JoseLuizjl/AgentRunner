@@ -159,6 +159,12 @@ enum WaitResult {
 }
 
 pub fn create_run(store: &mut Store, project: &Project, request: &RunRequest) -> EngineResult<Run> {
+    if project.state == agent_runner_core::ProjectState::Archived {
+        return Err(EngineError::Invalid(format!(
+            "{} is archived; restore it with `agent-runner project restore {}` to run tasks",
+            project.slug, project.slug
+        )));
+    }
     Ok(store.create_run(&NewRun {
         project_id: project.id,
         provider: request.provider.clone(),

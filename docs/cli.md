@@ -42,7 +42,8 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `project set --mode --level --profile --name --description` | |
 | `project config [--edit]` | Show where the project's configuration is stored and what it contains; `--edit` opens it in `$VISUAL`, `$EDITOR` or Notepad. |
 | `project trust [--yes \| --revoke]` | Show the verification commands in a repository's `.agent-runner/project.toml`; `--yes` approves the current content. Configuration outside the repository needs no approval. |
-| `project remove <project> --yes` | Deletes Agent Runner's data for the project; source files are untouched. |
+| `project archive <project>` \| `restore <project>` | Archiving hides the project from lists and the daemon and stops it from starting runs; its tasks and history are kept. |
+| `project remove <project> --yes` | Deletes Agent Runner's data for the project; source files are untouched. Archiving and removal wait until the project's runs have finished. |
 | `init [path] [--level] [--force]` | Register the project and write a trusted `project.toml` with detected verification commands. |
 
 ## Planning and tracking

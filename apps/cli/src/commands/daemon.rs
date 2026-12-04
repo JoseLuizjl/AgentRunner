@@ -191,7 +191,11 @@ fn serve(app: &mut App, once: bool) -> CliResult {
         }
         if last_reindex.elapsed() >= reindex_every {
             let projects = app.store()?.list_projects()?;
-            for project in projects.iter().filter(|p| Path::new(&p.root_path).is_dir()) {
+            let indexable = projects.iter().filter(|p| {
+                p.state != agent_runner_core::ProjectState::Archived
+                    && Path::new(&p.root_path).is_dir()
+            });
+            for project in indexable {
                 match registry::index_documents(app.store()?, project, 0) {
                     Ok(report) if report.documents_indexed + report.documents_removed > 0 => {
                         log_line(&format!(

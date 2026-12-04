@@ -507,6 +507,27 @@ Review {} and run `agent-runner project trust --yes` to approve this exact conte
             );
             Ok(())
         }
+        ProjectCommand::Archive { project } => {
+            let project = app.store()?.find_project(&project)?;
+            let archived = registry::archive_project(app.store()?, &project)?;
+            app.out.emit(&archived, |style| {
+                format!(
+                    "{} {}. Its tasks and history are kept; `agent-runner project restore {}` brings it back.",
+                    style.green("Archived"),
+                    archived.slug,
+                    archived.slug
+                )
+            });
+            Ok(())
+        }
+        ProjectCommand::Restore { project } => {
+            let project = app.store()?.find_project(&project)?;
+            let restored = registry::restore_project(app.store()?, &project)?;
+            app.out.emit(&restored, |style| {
+                format!("{} {}", style.green("Restored"), restored.slug)
+            });
+            Ok(())
+        }
         ProjectCommand::Remove { project, yes } => {
             let project = app.store()?.find_project(&project)?;
             if !yes {
@@ -516,7 +537,7 @@ Review {} and run `agent-runner project trust --yes` to approve this exact conte
                 )
                 .with_hint(format!("re-run with --yes to confirm, or export first with `agent-runner export --project {}`", project.slug)));
             }
-            app.store()?.remove_project(project.id)?;
+            registry::remove_project(app.store()?, &project)?;
             app.out.emit(&json!({ "removed": project.slug }), |_| {
                 format!(
                     "Removed {}. Files in {} were not touched.",
