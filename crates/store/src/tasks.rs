@@ -627,12 +627,43 @@ impl Store {
                 .clone()
                 .unwrap_or_else(|| format!("M{sequence}"))
                 .to_ascii_uppercase();
+            let taken: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM milestones WHERE project_id = ?1 AND key = ?2)",
+                params![project_id, key],
+                |row| row.get(0),
+            )?;
+            if taken {
+                return Err(StoreError::Conflict(format!(
+                    "milestone {key} already exists in this project"
+                )));
+            }
             tx.execute(
                 "INSERT INTO milestones (project_id, key, title, description, position, source_ref, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![project_id, key, milestone.title, milestone.description, sequence, milestone.source_ref, now_text()],
             )?;
             Ok(tx.last_insert_rowid())
         })?;
+        Ok(self.conn().query_row(
+            "SELECT * FROM milestones WHERE id = ?1",
+            [id],
+            milestone_from_row,
+        )?)
+    }
+
+    /// Changes a milestone's title or description; an empty description removes it.
+    pub fn update_milestone(
+        &mut self,
+        id: i64,
+        title: Option<&str>,
+        description: Option<&str>,
+    ) -> StoreResult<Milestone> {
+        if title.is_some_and(|t| t.trim().is_empty()) {
+            return Err(StoreError::Conflict("a milestone needs a title".into()));
+        }
+        self.conn().execute(
+            "UPDATE milestones SET title = COALESCE(?2, title), description = CASE WHEN ?3 IS NULL THEN description WHEN ?3 = '' THEN NULL ELSE ?3 END WHERE id = ?1",
+            params![id, title.map(str::trim), description.map(str::trim)],
+        )?;
         Ok(self.conn().query_row(
             "SELECT * FROM milestones WHERE id = ?1",
             [id],
@@ -879,6 +910,35 @@ mod tests {
             })
             .expect("project");
         (store, project.id)
+    }
+
+    #[test]
+    fn milestones_can_be_renamed_and_keep_unique_keys() {
+        let (mut store, project) = setup();
+        let new = |key: Option<&str>| NewMilestone {
+            title: "Pricing".into(),
+            description: Some("First pass".into()),
+            key: key.map(str::to_string),
+            source_ref: None,
+        };
+        let first = store
+            .create_milestone(project, &new(Some("p1")))
+            .expect("first");
+        assert_eq!(first.key, "P1");
+        assert!(matches!(
+            store.create_milestone(project, &new(Some("P1"))),
+            Err(StoreError::Conflict(_))
+        ));
+        let renamed = store
+            .update_milestone(first.id, Some(" Pricing and tax "), None)
+            .expect("rename");
+        assert_eq!(renamed.title, "Pricing and tax");
+        assert_eq!(renamed.description.as_deref(), Some("First pass"));
+        let cleared = store
+            .update_milestone(first.id, None, Some(""))
+            .expect("clear");
+        assert_eq!(cleared.description, None);
+        assert!(store.update_milestone(first.id, Some("  "), None).is_err());
     }
 
     #[test]

@@ -58,7 +58,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `task start \| done [--verify] [--note] \| block -r reason \| reopen \| cancel` | Manual lifecycle. `done --verify` runs the trusted gates and records evidence. |
 | `task graph` | Dependency order and critical path. |
 | `feature add \| list \| show \| set <key> <maturity> -e evidence [--kind] [--verification id]` | `verified` and `production_ready` need a passing verification record; agent claims cannot mark features functional. |
-| `milestone add \| list` | |
+| `milestone add <title> [--key K] [-d TEXT] \| edit <key> [--title T] [-d TEXT] \| list` | `edit -d ""` removes the description. |
 | `plan --import <file\|dir> [--apply]` | Deterministic import of Markdown, text and PDF files (checklists, task tables with ID, dependency and acceptance columns, feature and requirement lists) with source references. PDFs without a text layer are reported, not imported. |
 | `plan --prompt <file> [--agent provider] [--apply]` | Store the prompt (on apply) and import it, optionally decomposed by an agent in a read-only session. |
 | `bootstrap [--agent provider] [--apply]` | Print the project bootstrap prompt, or run it read-only and preview the proposed backlog. |

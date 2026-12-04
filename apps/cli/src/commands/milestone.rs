@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::app::App;
 use crate::cli::MilestoneCommand;
-use crate::error::CliResult;
+use crate::error::{CliError, CliResult};
 use crate::output::table;
 
 pub fn run(app: &mut App, command: MilestoneCommand) -> CliResult {
@@ -28,6 +28,30 @@ pub fn run(app: &mut App, command: MilestoneCommand) -> CliResult {
                 format!(
                     "{} {} {}",
                     style.green("Added milestone"),
+                    milestone.key,
+                    milestone.title
+                )
+            });
+        }
+        MilestoneCommand::Edit {
+            key,
+            title,
+            description,
+        } => {
+            if title.is_none() && description.is_none() {
+                return Err(CliError::invalid("nothing to change")
+                    .with_hint("pass --title or --description"));
+            }
+            let milestone = app.store()?.milestone_by_key(project.id, &key)?;
+            let milestone = app.store()?.update_milestone(
+                milestone.id,
+                title.as_deref(),
+                description.as_deref(),
+            )?;
+            app.out.emit(&milestone, |style| {
+                format!(
+                    "{} {} {}",
+                    style.green("Updated milestone"),
                     milestone.key,
                     milestone.title
                 )

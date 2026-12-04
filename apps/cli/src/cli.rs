@@ -604,6 +604,14 @@ pub enum MilestoneCommand {
         #[arg(long, help = "Short key such as M1 or PHASE-2")]
         key: Option<String>,
     },
+    #[command(about = "Change a milestone's title or description")]
+    Edit {
+        key: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, short = 'd', help = "New description; an empty value removes it")]
+        description: Option<String>,
+    },
     #[command(about = "List milestones with progress")]
     List,
 }
