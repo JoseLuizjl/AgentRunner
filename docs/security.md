@@ -24,7 +24,7 @@ Sessions have timeouts, and stopping a run or hitting a timeout terminates the a
 
 ## Dashboard
 
-The server binds to `127.0.0.1` only and refuses other hosts. Every API call needs the per-process token, which the browser keeps in an HttpOnly, SameSite=Strict cookie. Requests with a `Host` header other than the bound loopback address are rejected, which blocks DNS rebinding. Only GET and HEAD are accepted; there are no write endpoints.
+The server binds to `127.0.0.1` only and refuses other hosts. Every API call needs the per-process token, which the browser keeps in an HttpOnly, SameSite=Strict cookie. Requests with a `Host` header other than the bound loopback address are rejected, which blocks DNS rebinding. Changes go only to `/api/` and also need an `X-Agent-Runner-Request: 1` header, which a page on another site can't send without a CORS preflight this server never answers, plus a matching `Origin` and `Sec-Fetch-Site: same-origin` when the browser sends them. The write endpoints cover creating and editing tasks, setting a task to pending, blocked or cancelled, and stopping or pausing runs. They refuse to change a task an agent holds, and none of them marks a task completed or starts an agent.
 
 Responses carry a strict Content-Security-Policy (no inline scripts or styles, no third-party origins), `X-Frame-Options: DENY`, `nosniff` and `no-referrer`. Documents are served only if they are indexed for the project and resolve inside its directory. Markdown is rendered without HTML, and only http and https links are kept. GitHub data comes from the local cache, so opening the dashboard never makes network requests with your credentials.
 

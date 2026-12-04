@@ -1,4 +1,5 @@
 import type { ProjectDetails, UsageTotals } from "../api";
+import { RunControls } from "../actions";
 import { CliAction, CliCommand, Failure, Loading, PageHead, Section } from "../components";
 import { compactNumber, duration, plural, priorityLabel, relative, titleCase } from "../format";
 import { href, useApi } from "../hooks";
@@ -103,6 +104,15 @@ export function OverviewView({ slug }: { slug: string }) {
                     </a>
                     <CliAction quiet label="Decide" command={`agent-runner -p ${slug} task reopen ${task.key}`} explanation="Resolve the blocker, then reopen the task so it can be scheduled again." />
                   </li>
+                ))}
+              </ul>
+            </Section>
+          ) : null}
+          {data.runs.length > 0 ? (
+            <Section title="Runs" count={data.runs.length}>
+              <ul className="rows">
+                {data.runs.map((run) => (
+                  <RunControls key={`${run.id}-${run.status}-${run.stop_requested}-${run.pause_requested}`} run={run} />
                 ))}
               </ul>
             </Section>

@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use crate::ServerState;
 
 const COOKIE: &str = "agent_runner_session";
+const WRITE_HEADER: &str = "x-agent-runner-request";
 
 fn allowed_host(headers: &HeaderMap, port: u16) -> bool {
     let Some(host) = headers
@@ -22,6 +23,28 @@ fn allowed_host(headers: &HeaderMap, port: u16) -> bool {
     ]
     .iter()
     .any(|allowed| allowed.eq_ignore_ascii_case(host))
+}
+
+/// Writes need a header a cross-site page can't send without a CORS preflight, which this server
+/// never answers, and an Origin (when the browser sends one) that is this server.
+fn write_allowed(headers: &HeaderMap) -> bool {
+    let marked = headers
+        .get(WRITE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        == Some("1");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let same_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|origin| origin.eq_ignore_ascii_case(&format!("http://{host}")));
+    let same_site = headers
+        .get("sec-fetch-site")
+        .and_then(|value| value.to_str().ok())
+        .is_none_or(|site| site == "same-origin");
+    marked && same_origin && same_site
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
@@ -91,14 +114,26 @@ pub async fn guard(
     if !allowed_host(request.headers(), state.port) {
         return harden((StatusCode::MISDIRECTED_REQUEST, "unexpected Host header").into_response());
     }
-    if request.method() != Method::GET && request.method() != Method::HEAD {
-        return harden(
-            (
-                StatusCode::METHOD_NOT_ALLOWED,
-                "the dashboard API is read-only",
-            )
-                .into_response(),
-        );
+    let reading = request.method() == Method::GET || request.method() == Method::HEAD;
+    if !reading {
+        if !request.uri().path().starts_with("/api/") {
+            return harden(
+                (
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "only the API accepts changes",
+                )
+                    .into_response(),
+            );
+        }
+        if !write_allowed(request.headers()) {
+            return harden(
+                (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(serde_json::json!({ "error": "changes must come from the dashboard page itself" })),
+                )
+                    .into_response(),
+            );
+        }
     }
     let query_token = request
         .uri()

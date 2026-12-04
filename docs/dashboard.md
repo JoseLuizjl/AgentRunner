@@ -5,11 +5,11 @@ agent-runner dashboard            # starts the server and opens your browser
 agent-runner dashboard --no-open  # only prints the address
 ```
 
-The dashboard is a read-only view of the same database the CLI uses: projects, each project's overview, tasks with their history and verification evidence, roadmap and features, repository state, documents, memory and prompts, agent sessions and recent activity. It refreshes on its own while runs progress.
+The dashboard works on the same database the CLI uses: projects, each project's overview, tasks with their history and verification evidence, roadmap and features, repository state, documents, memory and prompts, agent sessions and recent activity. It refreshes on its own while runs progress.
 
 The task list, board and roadmap share one filter syntax: plain words match keys, titles and labels, and `status:`, `priority:`, `label:`, `agent:` and `milestone:` (or `phase:`) narrow by field, for example `status:blocked phase:audit`. The board scrolls sideways on narrow windows and shows the first 40 cards of each column until you ask for more. Roadmap tasks on the critical path are marked.
 
-It can't start agents or change anything. Actions such as "New task" show the CLI command to run instead. Closing the page or stopping the server has no effect on running work.
+You can create and edit tasks, mark a task blocked with a reason, reopen or cancel it, and pause or stop a run from the project overview. A task an agent is working on can't change status until its run stops. Completing a task by hand, starting runs and resuming them are CLI commands (`task done --verify`, `run`, `resume`); the dashboard shows the command where it applies. Closing the page or stopping the server has no effect on running work.
 
 ## Access
 

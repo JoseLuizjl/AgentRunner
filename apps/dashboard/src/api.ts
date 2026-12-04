@@ -44,6 +44,20 @@ export interface TaskRow {
   session?: { provider: string; started_at: string };
 }
 
+export interface ActiveRun {
+  id: string;
+  status: string;
+  provider: string;
+  workflow: string;
+  target_branch: string | null;
+  tasks_completed: number;
+  wait_reason: string | null;
+  resume_at: string | null;
+  stop_requested: boolean;
+  pause_requested: boolean;
+  started_at: string;
+}
+
 export interface ProjectDetails {
   summary: ProjectSummary;
   phases: { key: string; title: string; done: number; total: number }[];
@@ -51,6 +65,7 @@ export interface ProjectDetails {
   blocked: { key: string; title: string; status: string; reason: string | null; holds: number }[];
   working: { key: string; title: string; status: string; attempt: number; provider: string | null; started_at: string | null }[];
   next: TaskRow[];
+  runs: ActiveRun[];
   recently: { kind: string; message: string; at: string }[];
   about: { gates: number; gates_trusted: boolean; checks: number; failing_checks: number; repositories: number; documents: number; usage: UsageTotals; sessions: number };
 }
@@ -87,9 +102,22 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(path: string): Promise<T> {
+  return request<T>(path, { headers: { Accept: "application/json" } });
+}
+
+/** Sends a change. The custom header is what the server requires of every write. */
+export async function send<T>(method: "POST" | "PATCH", path: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { Accept: "application/json", "Content-Type": "application/json", "X-Agent-Runner-Request": "1" },
+    body: JSON.stringify(body),
+  });
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`/api/v1${path}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    response = await fetch(`/api/v1${path}`, { credentials: "same-origin", ...init });
   } catch {
     throw new ApiError(0, "Agent Runner is not responding.");
   }
