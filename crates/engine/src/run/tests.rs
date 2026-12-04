@@ -1124,25 +1124,31 @@ fn isolated_runs_work_in_their_own_worktree_and_merge_verified_tasks() {
         "",
         "the user's checkout is unchanged"
     );
-    let merged = git_output(
-        &h.root,
-        &["ls-tree", "-r", "--name-only", "agent-runner/integration"],
-    );
+    let target = run.scope.target_branch.clone().expect("target branch");
+    assert!(target.starts_with("feat/"), "named by convention: {target}");
+    let merged = git_output(&h.root, &["ls-tree", "-r", "--name-only", &target]);
     for file in ["schema.sql", "schema2.sql", "api.rs"] {
         assert!(
             merged.lines().any(|line| line == file),
-            "{file} missing from integration: {merged}"
+            "{file} missing from {target}: {merged}"
         );
     }
-    let log = git_output(&h.root, &["log", "--format=%s", "agent-runner/integration"]);
+    let log = git_output(&h.root, &["log", "--format=%s", &target]);
+    assert!(log.contains("feat: schema"), "{log}");
+    assert!(log.contains("feat: api"), "{log}");
     assert!(
-        log.contains("wip(LOO-1)"),
-        "unfinished work is saved on the task branch: {log}"
+        !log.contains("wip("),
+        "session checkpoints are squashed: {log}"
     );
-    assert!(log.contains("Merge LOO-2: API"), "{log}");
     assert_eq!(
-        git_output(&h.root, &["branch", "--list", "agent-runner/loo-*"]),
-        ""
+        git_output(&h.root, &["branch", "--list", "agent-runner/*"]),
+        "",
+        "no Agent Runner branches are created"
+    );
+    assert_eq!(
+        git_output(&h.root, &["for-each-ref", "refs/agent-runner/"]),
+        "",
+        "task refs are removed once their work is committed"
     );
 }
 
@@ -1212,10 +1218,20 @@ fn parallel_isolated_runs_split_independent_tasks() {
         .list_sessions(Some(h.project.id), 10)
         .expect("sessions");
     assert_eq!(sessions.len(), 2, "each task ran exactly once");
-    let merged = git_output(
-        &h.root,
-        &["ls-tree", "-r", "--name-only", "agent-runner/integration"],
+    let targets: std::collections::BTreeSet<String> = h
+        .store
+        .list_runs(Some(h.project.id), &[], 10)
+        .expect("runs")
+        .into_iter()
+        .filter_map(|run| run.scope.target_branch)
+        .collect();
+    assert_eq!(
+        targets.len(),
+        1,
+        "parallel runs share one branch: {targets:?}"
     );
+    let target = targets.into_iter().next().expect("target");
+    let merged = git_output(&h.root, &["ls-tree", "-r", "--name-only", &target]);
     assert!(
         merged.contains("slot-one.txt") && merged.contains("slot-two.txt"),
         "{merged}"
@@ -1288,7 +1304,23 @@ fn a_merge_conflict_blocks_the_task_instead_of_completing_it() {
         task.blocked_reason
             .is_some_and(|r| r.contains("shared.txt"))
     );
-    assert!(git_output(&h.root, &["branch", "--list", "agent-runner/loo-1"]).contains("loo-1"));
+    assert!(
+        !git_output(
+            &h.root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/agent-runner/tasks/loo-1"
+            ]
+        )
+        .is_empty(),
+        "the conflicting work stays saved under the task ref"
+    );
+    assert_eq!(
+        git_output(&h.root, &["branch", "--list", "agent-runner/*"]),
+        ""
+    );
 }
 
 #[test]
@@ -1348,10 +1380,8 @@ fn unfinished_tasks_can_move_to_another_worktree() {
     assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
     assert_eq!(run.scope.worktree_slot, Some(2), "slot 1 was taken");
     assert!(prompts[0].contains("Continuing earlier work"));
-    let merged = git_output(
-        &h.root,
-        &["ls-tree", "-r", "--name-only", "agent-runner/integration"],
-    );
+    let target = run.scope.target_branch.clone().expect("target");
+    let merged = git_output(&h.root, &["ls-tree", "-r", "--name-only", &target]);
     assert!(
         merged.contains("part1.txt") && merged.contains("part2.txt"),
         "{merged}"
@@ -1497,4 +1527,44 @@ fn running_sessions_of_finished_runs_are_closed_by_recovery() {
         .expect("session")
         .status;
     assert_eq!(status, SessionStatus::Interrupted);
+}
+
+#[test]
+fn leftover_changes_in_a_slot_are_saved_before_it_is_reused() {
+    let mut h = harness(vec![]);
+    init_repository(&h.root);
+    git(&h.root, &["branch", "agent-runner/integration"]);
+    let first = add_task(&mut h, "First", Priority::High, None, 1);
+    let second = add_task(&mut h, "Second", Priority::High, None, 1);
+    let first = h.store.task(first).expect("task");
+    let prepared =
+        isolation::prepare_slot(&h.paths, &h.project, 1, &first, "feat/work").expect("prepare");
+    assert!(prepared.rescued.is_none());
+    std::fs::write(prepared.path.join("left.txt"), "unsaved").expect("write");
+    let second = h.store.task(second).expect("task");
+    let again = isolation::prepare_slot(&h.paths, &h.project, 1, &second, "feat/work")
+        .expect("prepare again");
+    let rescued = again.rescued.expect("leftover changes are saved");
+    assert!(rescued.starts_with(isolation::RESCUE_REF_PREFIX));
+    assert!(!again.path.join("left.txt").exists());
+    let files = git_output(&h.root, &["ls-tree", "-r", "--name-only", &rescued]);
+    assert!(files.lines().any(|line| line == "left.txt"), "{files}");
+    assert!(
+        git_output(&h.root, &["branch", "--list", "agent-runner/integration"])
+            .contains("agent-runner/integration"),
+        "legacy branches are left alone"
+    );
+}
+
+#[test]
+fn a_target_branch_checked_out_by_the_user_is_refused() {
+    let mut h = harness(vec![]);
+    init_repository(&h.root);
+    let task = add_task(&mut h, "Anything", Priority::High, None, 1);
+    let task = h.store.task(task).expect("task");
+    let current = git_output(&h.root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let error = isolation::prepare_slot(&h.paths, &h.project, 1, &task, &current)
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains("checked out"), "{error}");
 }

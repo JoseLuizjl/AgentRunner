@@ -63,7 +63,7 @@ agent-runner status
 agent-runner stop
 ```
 
-A run keeps going until the backlog is done, you stop it, or only blocked and failed tasks are left, which it reports. With `--detach` it runs in the background; install the daemon (`agent-runner daemon install --yes`) so waiting and interrupted runs resume on their own, including after a reboot. Add `--isolate` to keep the agent out of your checkout, with verified work collected on an `agent-runner/integration` branch, or `--parallel 3` to work on independent tasks at the same time.
+A run keeps going until the backlog is done, you stop it, or only blocked and failed tasks are left, which it reports. With `--detach` it runs in the background; install the daemon (`agent-runner daemon install --yes`) so waiting and interrupted runs resume on their own, including after a reboot. Add `--isolate` to keep the agent out of your checkout, with verified work committed to one branch named the way your repository names branches, or `--parallel 3` to work on independent tasks at the same time.
 
 For a single request there is no need to plan first:
 

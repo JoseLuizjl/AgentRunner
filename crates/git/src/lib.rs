@@ -394,6 +394,104 @@ impl Git {
         Ok(self.head())
     }
 
+    pub fn resolve(&self, revision: &str) -> Option<String> {
+        self.raw(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{revision}^{{commit}}"),
+        ])
+        .ok()
+        .map(|sha| sha.trim().to_string())
+        .filter(|sha| !sha.is_empty())
+    }
+
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
+        self.raw(&["merge-base", "--is-ancestor", ancestor, descendant])
+            .is_ok()
+    }
+
+    /// Refs outside `refs/heads` don't appear in `git branch` and aren't pushed by default,
+    /// which is what makes them suitable for preserving work without touching branch lists.
+    pub fn update_ref(&self, name: &str, sha: &str) -> GitResult<()> {
+        self.raw(&["update-ref", name, sha]).map(|_| ())
+    }
+
+    pub fn delete_ref(&self, name: &str) -> GitResult<()> {
+        self.raw(&["update-ref", "-d", name]).map(|_| ())
+    }
+
+    pub fn refs_under(&self, prefix: &str) -> GitResult<Vec<(String, String)>> {
+        let text = self.raw(&[
+            "for-each-ref",
+            "--format=%(refname)%1f%(objectname)",
+            prefix,
+        ])?;
+        Ok(text
+            .lines()
+            .filter_map(|line| {
+                line.split_once('\x1f')
+                    .map(|(name, sha)| (name.to_string(), sha.to_string()))
+            })
+            .collect())
+    }
+
+    /// Local and remote-tracking branch names, used to infer naming conventions.
+    pub fn all_branch_names(&self) -> GitResult<Vec<String>> {
+        let text = self.raw(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ])?;
+        Ok(text
+            .lines()
+            .filter_map(|name| {
+                name.strip_prefix("refs/heads/")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        name.strip_prefix("refs/remotes/")
+                            .and_then(|rest| rest.split_once('/'))
+                            .map(|(_, branch)| branch.to_string())
+                            .filter(|branch| branch != "HEAD")
+                    })
+            })
+            .collect())
+    }
+
+    pub fn current_branch(&self) -> Option<String> {
+        self.raw(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .ok()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Squashes `revision` onto the current branch as one commit. Conflicts leave the
+    /// worktree as it was.
+    pub fn squash_merge(&self, revision: &str, message: &str) -> GitResult<MergeOutcome> {
+        if let Err(error) = self.raw(&["merge", "--squash", "--no-commit", revision]) {
+            let conflicts: Vec<String> = self
+                .raw(&["diff", "--name-only", "--diff-filter=U"])
+                .map(|text| text.lines().map(str::to_string).collect())
+                .unwrap_or_default();
+            let _ = self.raw(&["reset", "--hard", "-q"]);
+            return if conflicts.is_empty() {
+                Err(error)
+            } else {
+                Ok(MergeOutcome::Conflict(conflicts))
+            };
+        }
+        if self
+            .raw(&["diff", "--cached", "--name-only"])?
+            .trim()
+            .is_empty()
+        {
+            return Ok(MergeOutcome::Merged(self.head().unwrap_or_default()));
+        }
+        self.raw(&["commit", "-q", "--no-verify", "-m", message])?;
+        Ok(MergeOutcome::Merged(self.head().unwrap_or_default()))
+    }
+
     pub fn merge_no_ff(&self, branch: &str, message: &str) -> GitResult<MergeOutcome> {
         match self.raw(&["merge", "--no-ff", "--no-edit", "-m", message, branch]) {
             Ok(_) => Ok(MergeOutcome::Merged(self.head().unwrap_or_default())),

@@ -68,7 +68,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 
 | Command | |
 |---|---|
-| `start [--provider] [-t KEY] [--milestone] [--label] [--max-iterations] [--max-tasks] [--max-minutes] [--session-timeout] [--fallback] [--detach \| --queue] [--no-wait] [--isolate] [--parallel N]` | Start a run. `--isolate` works in an Agent Runner worktree and merges verified tasks into `agent-runner/integration`; `--parallel N` starts N such runs in the background. |
+| `start [--provider] [-t KEY] [--milestone] [--label] [--max-iterations] [--max-tasks] [--max-minutes] [--session-timeout] [--fallback] [--detach \| --queue] [--no-wait] [--isolate] [--branch NAME] [--parallel N]` | Start a run. `--isolate` works in an Agent Runner worktree and commits verified tasks to one branch named after your repository's conventions (choose it with `--branch NAME`); `--parallel N` starts N such runs in the background. |
 | `build \| fix \| improve \| polish \| refactor \| optimize \| test \| review \| audit \| research "<request>"` | One task plus a scoped run. `--no-run` only creates the task. |
 | `design "<request>" --mode audit\|redesign\|implement\|validate` | |
 | `simulate "<scenario>" [--persona TEXT]` | An agent uses the product as the persona would, without changing code, and reports problems as proposed follow-ups. |

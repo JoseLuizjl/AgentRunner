@@ -75,7 +75,11 @@ agent-runner start --provider codex --isolate
 agent-runner start --provider codex --parallel 3
 ```
 
-Each task gets a branch named `agent-runner/<task key>`, created from `agent-runner/integration`, which itself starts at your current `HEAD` the first time. When a task is verified, its branch is merged into `agent-runner/integration` and deleted. Review that branch and merge it like any other. Unfinished sessions commit their work to the task branch, so a continuation picks up the same state even when another worktree runs it. If merging a verified task conflicts with work already on the integration branch, the merge is aborted and the task is blocked with the conflicting files listed; the work stays on its branch.
+Verified tasks are committed, one commit per task, to a single branch for the run. Pass `--branch NAME` to choose it; otherwise it is named after the run's milestone or task and your repository's existing branches, such as `feat/agent-provider-engine` when the repository uses `feat/` and `fix/` prefixes or `feature/...` when it uses Git Flow names. The branch starts at your current `HEAD` if it doesn't exist yet, and a later run with the same scope continues on it. It must not be checked out in another worktree, including your own checkout. Review it and merge it like any other branch.
+
+Work in progress never becomes a branch. When a session ends without finishing, its changes are committed under `refs/agent-runner/tasks/<task key>`, a ref that doesn't show up in `git branch` and isn't pushed, so a continuation picks up the same state even when another worktree runs it. The ref is removed once the task's commit is on the run branch. If applying a verified task conflicts with work already on the branch, the task is blocked with the conflicting files listed and its work stays under that ref. Changes found in a worktree from an interrupted session are saved under `refs/agent-runner/rescued/` before the worktree is reused. List these refs with `git for-each-ref refs/agent-runner/`.
+
+Runs before version 0.2 used `agent-runner/integration` and `agent-runner/<task key>` branches. They are no longer created, and existing ones are left as they are.
 
 `--parallel N` (up to 8) starts N isolated runs in the background, each with its own worktree. They share the backlog and never take the same task. Dependent tasks wait until their prerequisites are merged, so they start from the merged result.
 
