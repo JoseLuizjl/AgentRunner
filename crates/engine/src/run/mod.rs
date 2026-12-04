@@ -927,12 +927,13 @@ impl Workspace {
         }
     }
 
-    fn progressed(&self, changed: &[String]) -> bool {
-        match (&self.git, &self.session_start_tree) {
-            (Some(git), Some(before)) => git
-                .working_tree_id()
-                .map(|after| &after != before)
-                .unwrap_or(!changed.is_empty()),
+    fn current_tree(&self) -> Option<String> {
+        self.git.as_ref().and_then(|git| git.working_tree_id().ok())
+    }
+
+    fn progressed(&self, changed: &[String], end_tree: Option<&str>) -> bool {
+        match (end_tree, self.session_start_tree.as_deref()) {
+            (Some(after), Some(before)) => after != before,
             _ => !changed.is_empty(),
         }
     }
@@ -1439,6 +1440,7 @@ fn run_task(
         attempt,
         log_path: Some(log_path.to_string_lossy().to_string()),
         native_session_id: None,
+        start_tree: workspace.session_start_tree.clone(),
     })?;
     event(
         engine.store,
@@ -1527,7 +1529,8 @@ fn run_task(
     } else {
         gates
     };
-    let progressed = workspace.progressed(&changed);
+    let end_tree = workspace.current_tree();
+    let progressed = workspace.progressed(&changed, end_tree.as_deref());
     let continuation_limit = config.execution.max_continuations;
     let can_continue = progressed && task.continuations < continuation_limit;
     engine.store.finish_session(
@@ -1543,6 +1546,7 @@ fn run_task(
             usage: outcome.usage.clone(),
             files_changed: changed.clone(),
             summary: report.summary.clone(),
+            end_tree,
         },
     )?;
 
@@ -2235,6 +2239,7 @@ fn request_review(
         attempt: task.attempts + 1,
         log_path: Some(log_path.to_string_lossy().to_string()),
         native_session_id: None,
+        start_tree: None,
     })?;
     let request = ExecutionRequest {
         cwd: workspace
@@ -2266,6 +2271,7 @@ fn request_review(
             usage: outcome.usage.clone(),
             files_changed: Vec::new(),
             summary: review.as_ref().map(|r| r.summary.clone()),
+            end_tree: None,
         },
     )?;
     if let Some(failure) = outcome.failure {

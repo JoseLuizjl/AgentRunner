@@ -26,6 +26,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, include_str!("../migrations/0003_memory_embeddings.sql")),
     (4, include_str!("../migrations/0004_blocker_kind.sql")),
     (5, include_str!("../migrations/0005_session_events.sql")),
+    (6, include_str!("../migrations/0006_session_trees.sql")),
 ];
 
 #[derive(Debug, Error)]

@@ -155,6 +155,10 @@ pub struct Session {
     pub log_path: Option<String>,
     pub files_changed: Vec<String>,
     pub summary: Option<String>,
+    /// Git tree ids of the working directory when the session started and ended, written to the
+    /// repository's object store without a ref.
+    pub start_tree: Option<String>,
+    pub end_tree: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

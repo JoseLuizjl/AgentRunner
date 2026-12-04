@@ -1174,6 +1174,15 @@ fn isolated_runs_work_in_their_own_worktree_and_merge_verified_tasks() {
         "",
         "task refs are removed once their work is committed"
     );
+    let sessions = h.store.list_sessions(None, 20).expect("sessions");
+    let api = sessions
+        .iter()
+        .find(|s| s.objective.as_deref().is_some_and(|o| o.contains("API")))
+        .expect("API session");
+    let diff = crate::diff::session_diff(&h.store, api, 100_000).expect("diff");
+    assert!(diff.unavailable.is_none(), "{:?}", diff.unavailable);
+    let paths: Vec<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, vec!["api.rs"], "only the session's own change");
 }
 
 #[test]
@@ -1287,6 +1296,7 @@ fn sessions_of_a_crashed_run_are_marked_interrupted() {
             attempt: 1,
             log_path: None,
             native_session_id: None,
+            start_tree: None,
         })
         .expect("session");
     let recovered =
@@ -1538,6 +1548,7 @@ fn running_sessions_of_finished_runs_are_closed_by_recovery() {
             attempt: 1,
             log_path: None,
             native_session_id: None,
+            start_tree: None,
         })
         .expect("session");
     h.store

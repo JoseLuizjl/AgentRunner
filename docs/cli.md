@@ -80,6 +80,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `stop [run] \| pause [run] \| resume [run] [--detach]` | |
 | `run list [--all] \| show <id>` | |
 | `session list [--all] \| show <id> \| log <id> [--tail N]` | |
+| `session diff <id> [--stat]` | Changes the session made to the working tree. `--stat` lists files with added and removed line counts. |
 | `provider list \| doctor <name>` | Installation, version, sign-in status and capability matrix. |
 | `daemon run [--once] \| start \| stop \| status \| install [--yes] \| uninstall [--yes]` | |
 
