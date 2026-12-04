@@ -35,7 +35,7 @@ fn tools() -> Value {
         { "name": "task_block", "description": "Mark a task blocked with the reason a human must resolve.", "inputSchema": schema(json!({ "project": project_property(), "key": { "type": "string" }, "reason": { "type": "string" } }), &["key", "reason"]) },
         { "name": "task_complete", "description": "Run the project's trusted verification commands and complete the task only if they pass. Returns the failing output otherwise.", "inputSchema": schema(json!({ "project": project_property(), "key": { "type": "string" }, "summary": { "type": "string" } }), &["key"]) },
         { "name": "task_propose", "description": "Propose new work. Proposals are stored as requirements for a human to accept; they are not scheduled automatically.", "inputSchema": schema(json!({ "project": project_property(), "title": { "type": "string" }, "details": { "type": "string" } }), &["title"]) },
-        { "name": "memory_search", "description": "Full-text search over the project's memories (decisions, procedures, failures, research).", "inputSchema": schema(json!({ "project": project_property(), "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
+        { "name": "memory_search", "description": "Search the project's memories (decisions, procedures, failures, research). Uses semantic similarity when local embeddings are configured, full-text search otherwise.", "inputSchema": schema(json!({ "project": project_property(), "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
         { "name": "memory_add", "description": "Record durable project knowledge with provenance. Kinds: episodic, semantic, procedural, architectural, failure, research, project.", "inputSchema": schema(json!({ "project": project_property(), "title": { "type": "string" }, "body": { "type": "string" }, "kind": { "type": "string" }, "source": { "type": "string" } }), &["title", "body"]) },
         { "name": "context_search", "description": "Search memories, documents and tasks; returns compact references to expand with context_get.", "inputSchema": schema(json!({ "project": project_property(), "query": { "type": "string" }, "limit": { "type": "integer" } }), &["query"]) },
         { "name": "context_get", "description": "Expand a reference such as memory:12, doc:README.md, task:AR-3 or checkpoint:4.", "inputSchema": schema(json!({ "project": project_property(), "reference": { "type": "string" } }), &["reference"]) },
@@ -90,6 +90,9 @@ fn resolve(app: &mut App, args: &Value, cwd: &Path) -> CliResult<Project> {
 
 fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value> {
     let project = resolve(app, args, cwd)?;
+    let embedder = agent_runner_engine::semantic::Embedder::from_config(&app.config.memory)
+        .ok()
+        .flatten();
     let store: &mut Store = app.store()?;
     Ok(match name {
         "project_status" => {
@@ -244,8 +247,21 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
                 .and_then(Value::as_u64)
                 .unwrap_or(8)
                 .min(50) as usize;
-            let hits = store.search_memories(project.id, required(args, "query")?, &[], limit)?;
-            json!(hits.iter().map(|h| json!({ "id": h.memory.id, "kind": h.memory.kind, "title": h.memory.title, "snippet": h.snippet, "stale": h.memory.stale })).collect::<Vec<_>>())
+            let result = knowledge::search_with(
+                store,
+                &project,
+                required(args, "query")?,
+                limit,
+                embedder.as_ref(),
+            )?;
+            let hits: Vec<Value> = result
+                .hits
+                .iter()
+                .filter(|hit| hit.reference.starts_with("memory:"))
+                .take(limit)
+                .map(|hit| json!({ "reference": hit.reference, "kind": hit.kind, "title": hit.title, "snippet": hit.snippet, "similarity": hit.similarity }))
+                .collect();
+            json!({ "semantic": result.semantic, "note": result.note, "hits": hits })
         }
         "memory_add" => {
             let kind = arg(args, "kind")
@@ -273,13 +289,14 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
                 .and_then(Value::as_u64)
                 .unwrap_or(8)
                 .min(50) as usize;
-            serde_json::to_value(knowledge::search(
+            let result = knowledge::search_with(
                 store,
                 &project,
                 required(args, "query")?,
                 limit,
-            )?)
-            .unwrap_or_default()
+                embedder.as_ref(),
+            )?;
+            json!({ "semantic": result.semantic, "note": result.note, "hits": result.hits })
         }
         "context_get" => serde_json::to_value(knowledge::expand(
             store,

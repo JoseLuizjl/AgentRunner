@@ -9,6 +9,7 @@ pub mod registry;
 pub mod report;
 pub mod review;
 pub mod run;
+pub mod semantic;
 pub mod spec;
 pub mod verification;
 pub mod workflows;

@@ -36,6 +36,11 @@ max_auto_resumes = 3                    # automatic resumes without progress
 host = "127.0.0.1"                      # loopback addresses only
 port = 43871
 
+[memory]
+embeddings = "ollama"                   # off by default; enables semantic memory search
+model = "all-minilm"
+url = "http://127.0.0.1:11434"          # must be on this machine
+
 [providers.claude]
 permission_mode = "acceptEdits"
 model = "..."                           # optional
@@ -51,6 +56,12 @@ args = ["--message-file", "{prompt_file}", "--cwd", "{cwd}"]
 ```
 
 [Autonomous runs](autonomous-runs.md) explains how the run settings interact.
+
+### Semantic memory search
+
+Memory search is full-text by default. With `[memory] embeddings = "ollama"`, `memory search`, `context search` and the MCP search tools also rank memories by meaning, so "which storage engine do we use" finds a note about SQLite even though no words match. Agent Runner sends memory text to the embedding model at `url`, which has to be on this machine (127.0.0.1, localhost or ::1), stores the vectors in its database, and re-embeds a memory only when its content changes. Full-text matches are still included after the semantic ones.
+
+You need [Ollama](https://ollama.com) running with an embedding model pulled, for example `ollama pull all-minilm`. If it isn't reachable, searches fall back to full-text results and say so.
 
 ## .agent-runner/project.toml
 

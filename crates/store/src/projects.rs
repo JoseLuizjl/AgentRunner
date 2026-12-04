@@ -113,12 +113,33 @@ fn document_from_row(row: &Row<'_>) -> rusqlite::Result<Document> {
     })
 }
 
+const STOPWORDS: &[&str] = &[
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "do", "does", "for", "from",
+    "had", "has", "have", "how", "if", "in", "into", "is", "it", "its", "not", "of", "on", "or",
+    "our", "so", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to",
+    "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you",
+    "your",
+];
+
 pub(crate) fn fts_query(input: &str) -> Option<String> {
-    let terms: Vec<String> = input
+    let words: Vec<String> = input
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|term| term.chars().count() >= 2)
+        .map(str::to_lowercase)
+        .collect();
+    let meaningful: Vec<&String> = words
+        .iter()
+        .filter(|word| !STOPWORDS.contains(&word.as_str()))
+        .collect();
+    let chosen: Vec<&String> = if meaningful.is_empty() {
+        words.iter().collect()
+    } else {
+        meaningful
+    };
+    let terms: Vec<String> = chosen
+        .into_iter()
         .take(16)
-        .map(|term| format!("\"{}\"*", term.to_lowercase()))
+        .map(|term| format!("\"{term}\"*"))
         .collect();
     if terms.is_empty() {
         None
@@ -634,5 +655,15 @@ mod tests {
                 .expect("search")
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn search_queries_ignore_stopwords_unless_nothing_else_is_left() {
+        assert_eq!(
+            fts_query("why does the login page fail").as_deref(),
+            Some("\"login\"* OR \"page\"* OR \"fail\"*")
+        );
+        assert_eq!(fts_query("the").as_deref(), Some("\"the\"*"));
+        assert_eq!(fts_query("!"), None);
     }
 }

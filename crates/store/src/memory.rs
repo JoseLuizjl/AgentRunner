@@ -137,6 +137,63 @@ impl Store {
             .collect())
     }
 
+    pub fn memories_missing_embeddings(
+        &self,
+        project_id: i64,
+        model: &str,
+        limit: usize,
+    ) -> StoreResult<Vec<Memory>> {
+        let mut statement = self.conn().prepare(
+            "SELECT m.* FROM memories m
+             LEFT JOIN memory_embeddings e ON e.memory_id = m.id AND e.model = ?2
+             WHERE m.project_id = ?1 AND m.stale = 0 AND (e.memory_id IS NULL OR e.content_hash != m.content_hash)
+             ORDER BY m.updated_at DESC LIMIT ?3",
+        )?;
+        let rows =
+            statement.query_map(params![project_id, model, limit as i64], memory_from_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn put_memory_embedding(
+        &mut self,
+        memory_id: i64,
+        model: &str,
+        content_hash: &str,
+        vector: &[f32],
+    ) -> StoreResult<()> {
+        let bytes: Vec<u8> = vector.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.conn().execute(
+            "INSERT INTO memory_embeddings (memory_id, model, content_hash, dimensions, vector, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (memory_id, model) DO UPDATE SET content_hash = excluded.content_hash,
+                dimensions = excluded.dimensions, vector = excluded.vector, created_at = excluded.created_at",
+            params![memory_id, model, content_hash, vector.len() as i64, bytes, now_text()],
+        )?;
+        Ok(())
+    }
+
+    pub fn memory_embeddings(
+        &self,
+        project_id: i64,
+        model: &str,
+    ) -> StoreResult<Vec<(Memory, Vec<f32>)>> {
+        let mut statement = self.conn().prepare(
+            "SELECT m.*, e.vector AS embedding FROM memory_embeddings e JOIN memories m ON m.id = e.memory_id
+             WHERE m.project_id = ?1 AND e.model = ?2 AND m.stale = 0 AND e.content_hash = m.content_hash",
+        )?;
+        let rows = statement.query_map(params![project_id, model], |row| {
+            let bytes: Vec<u8> = row.get("embedding")?;
+            let vector = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|chunk| f32::from_le_bytes(*chunk))
+                .collect();
+            Ok((memory_from_row(row)?, vector))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn search_memories(
         &self,
         project_id: i64,

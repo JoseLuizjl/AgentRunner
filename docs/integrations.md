@@ -30,7 +30,7 @@ Uninstalling removes only what was added: the MCP registration, Agent Runner's o
 | `task_block` | Record a blocker that needs you |
 | `task_complete` | Run the trusted verification commands and complete the task only if they pass |
 | `task_propose` | Save suggested work as a proposed requirement |
-| `memory_search`, `memory_add` | Project memory |
+| `memory_search`, `memory_add` | Project memory; search is semantic when local embeddings are configured |
 | `context_search`, `context_get`, `context_handoff` | Search and expand project context |
 | `checkpoint_add` | Record progress |
 

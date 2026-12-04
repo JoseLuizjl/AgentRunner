@@ -54,7 +54,14 @@ pub fn run(app: &mut App, command: ContextCommand) -> CliResult {
                 });
         }
         ContextCommand::Search { query, limit } => {
-            let hits = knowledge::search(app.store()?, &project, &query, limit)?;
+            let embedder =
+                agent_runner_engine::semantic::Embedder::from_config(&app.config.memory)?;
+            let result =
+                knowledge::search_with(app.store()?, &project, &query, limit, embedder.as_ref())?;
+            if let Some(note) = &result.note {
+                app.out.progress(note);
+            }
+            let hits = result.hits;
             app.out.emit(&hits, |style| {
                 if hits.is_empty() {
                     return "Nothing matched.".to_string();
