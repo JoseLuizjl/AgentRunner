@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use agent_runner_core::text::content_hash;
 use serde::{Deserialize, Serialize};
 
-use crate::{AppPaths, ConfigResult, read_toml, write_atomic};
+use crate::{AppPaths, ConfigError, ConfigResult, read_toml, write_atomic};
 
 pub const PROJECT_CONFIG_DIR: &str = ".agent-runner";
 pub const PROJECT_CONFIG_FILE: &str = "project.toml";
@@ -169,6 +169,44 @@ impl ProjectConfig {
         })
     }
 
+    /// Moves `.agent-runner/project.toml` to the external location, byte for byte, and
+    /// removes `.agent-runner/` when nothing else is left in it. Returns the new path.
+    /// Refuses to overwrite an existing external file.
+    pub fn move_out_of_repository(
+        paths: &AppPaths,
+        project_slug: &str,
+        project_root: &Path,
+    ) -> ConfigResult<PathBuf> {
+        let repository = ProjectConfig::repository_path(project_root);
+        let external = ProjectConfig::external_path(paths, project_slug);
+        if external.exists() {
+            return Err(ConfigError::Write {
+                path: external,
+                source: std::io::ErrorKind::AlreadyExists.into(),
+            });
+        }
+        let text = std::fs::read_to_string(&repository).map_err(|source| ConfigError::Read {
+            path: repository.clone(),
+            source,
+        })?;
+        write_atomic(&external, &text)?;
+        std::fs::remove_file(&repository).map_err(|source| ConfigError::Write {
+            path: repository.clone(),
+            source,
+        })?;
+        let directory = project_root.join(PROJECT_CONFIG_DIR);
+        let empty = std::fs::read_dir(&directory)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            std::fs::remove_dir(&directory).map_err(|source| ConfigError::Write {
+                path: directory,
+                source,
+            })?;
+        }
+        Ok(external)
+    }
+
     pub fn save_to(&self, path: &Path) -> ConfigResult<String> {
         let text = self.to_toml();
         write_atomic(path, &text)?;
@@ -235,5 +273,43 @@ mod tests {
         assert!(!loaded.trusted(None));
         assert!(!loaded.trusted(Some("other")));
         assert!(loaded.trusted(Some(&hash)));
+    }
+
+    #[test]
+    fn moving_out_keeps_the_content_and_removes_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::rooted(&dir.path().join("home"));
+        let root = dir.path().join("repo");
+        let hash = sample()
+            .save_to(&ProjectConfig::repository_path(&root))
+            .expect("repository");
+        let moved = ProjectConfig::move_out_of_repository(&paths, "demo", &root).expect("move");
+        assert_eq!(moved, ProjectConfig::external_path(&paths, "demo"));
+        assert!(!root.join(PROJECT_CONFIG_DIR).exists());
+        let loaded = ProjectConfig::load_for(&paths, "demo", &root).expect("load");
+        assert_eq!(loaded.source, ConfigSource::External);
+        assert_eq!(loaded.hash.as_deref(), Some(hash.as_str()));
+    }
+
+    #[test]
+    fn moving_out_keeps_other_files_and_never_overwrites() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::rooted(&dir.path().join("home"));
+        let root = dir.path().join("repo");
+        sample()
+            .save_to(&ProjectConfig::repository_path(&root))
+            .expect("repository");
+        let other = root.join(PROJECT_CONFIG_DIR).join("notes.md");
+        std::fs::write(&other, "keep").expect("write");
+        ProjectConfig::default()
+            .save_to(&ProjectConfig::external_path(&paths, "demo"))
+            .expect("external");
+        assert!(ProjectConfig::move_out_of_repository(&paths, "demo", &root).is_err());
+        assert!(ProjectConfig::repository_path(&root).is_file());
+
+        std::fs::remove_file(ProjectConfig::external_path(&paths, "demo")).expect("remove");
+        ProjectConfig::move_out_of_repository(&paths, "demo", &root).expect("move");
+        assert!(!ProjectConfig::repository_path(&root).exists());
+        assert!(other.is_file());
     }
 }

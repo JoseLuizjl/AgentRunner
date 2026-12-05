@@ -424,6 +424,12 @@ pub enum ProjectCommand {
             help = "Open the configuration in $VISUAL, $EDITOR or Notepad, creating it if needed"
         )]
         edit: bool,
+        #[arg(
+            long,
+            conflicts_with = "edit",
+            help = "Move an approved .agent-runner/project.toml out of the repository into Agent Runner's config directory"
+        )]
+        move_out: bool,
     },
     #[command(
         about = "Show the commands in a repository's .agent-runner/project.toml and approve them with --yes"
