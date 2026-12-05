@@ -17,6 +17,20 @@ string_enum! {
 }
 
 string_enum! {
+    /// How much a run adds to what the agent is asked to do. `Native` sends the objective,
+    /// continuation state and the result block. `Task` adds the checks, rules and configured
+    /// context. `Managed` is `Task` plus required approved verification commands, an explicit
+    /// completion report and a review session for every change.
+    #[derive(Default)]
+    pub enum ExecutionMode {
+        Native => "native",
+        #[default]
+        Task => "task",
+        Managed => "managed",
+    }
+}
+
+string_enum! {
     pub enum ExitReason {
         ScopeComplete => "scope_complete",
         NoActionableTasks => "no_actionable_tasks",
@@ -115,6 +129,8 @@ pub struct Run {
     pub provider: String,
     pub status: RunStatus,
     pub workflow: String,
+    #[serde(default)]
+    pub mode: ExecutionMode,
     pub scope: RunScope,
     pub budget: RunBudget,
     pub allow_provider_fallback: bool,

@@ -322,6 +322,7 @@ mod tests {
             scope: Default::default(),
             budget: Default::default(),
             workflow: "default".into(),
+            mode: agent_runner_core::ExecutionMode::Task,
             allow_provider_fallback: false,
         };
         let run = crate::run::create_run(&mut store, &project, &request).expect("run");

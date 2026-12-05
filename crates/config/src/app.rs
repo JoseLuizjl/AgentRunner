@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use agent_runner_core::ExecutionMode;
 use serde::{Deserialize, Serialize};
 
 use crate::{ConfigResult, read_toml, write_atomic};
@@ -36,6 +37,9 @@ impl Default for MemoryConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RunDefaults {
+    /// Unset means `native` for single requests and `task` for backlog runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ExecutionMode>,
     pub context: ContextLevel,
     pub max_iterations: u32,
     pub max_consecutive_no_progress: u32,
@@ -61,6 +65,7 @@ pub enum ContextLevel {
 impl Default for RunDefaults {
     fn default() -> Self {
         RunDefaults {
+            mode: None,
             context: ContextLevel::Standard,
             max_iterations: 0,
             max_consecutive_no_progress: 3,

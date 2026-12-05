@@ -7,8 +7,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agent_runner_config::{AppPaths, ContextLevel, ProjectConfig, VerificationCommand};
 use agent_runner_core::text::{excerpt, normalized_hash, redact_secrets};
 use agent_runner_core::{
-    BlockerKind, Checkpoint, CompletionSource, ExitReason, MemoryKind, Project, Provenance, Run,
-    RunBudget, RunScope, RunStatus, SessionOrigin, SessionStatus, Task, TaskKind, TaskStatus,
+    BlockerKind, Checkpoint, CompletionSource, ExecutionMode, ExitReason, MemoryKind, Project,
+    Provenance, Run, RunBudget, RunScope, RunStatus, SessionOrigin, SessionStatus, Task, TaskKind,
+    TaskStatus,
 };
 use agent_runner_git::Git;
 use agent_runner_process::CancelFlag;
@@ -42,6 +43,7 @@ pub struct RunRequest {
     pub scope: RunScope,
     pub budget: RunBudget,
     pub workflow: String,
+    pub mode: ExecutionMode,
     pub allow_provider_fallback: bool,
 }
 
@@ -158,6 +160,8 @@ enum WaitResult {
     Paused,
 }
 
+pub const MANAGED_NEEDS_GATES: &str = "managed runs need at least one required, approved verification command; add one with `agent-runner project config --edit` or choose another mode";
+
 pub fn create_run(store: &mut Store, project: &Project, request: &RunRequest) -> EngineResult<Run> {
     if project.state == agent_runner_core::ProjectState::Archived {
         return Err(EngineError::Invalid(format!(
@@ -169,6 +173,7 @@ pub fn create_run(store: &mut Store, project: &Project, request: &RunRequest) ->
         project_id: project.id,
         provider: request.provider.clone(),
         workflow: request.workflow.clone(),
+        mode: request.mode,
         scope: request.scope.clone(),
         budget: request.budget.clone(),
         allow_provider_fallback: request.allow_provider_fallback,
@@ -1356,6 +1361,13 @@ fn run_task(
             }
             Err(error) => return Err(error),
         };
+    if run.mode == ExecutionMode::Managed && !gates.iter().any(|gate| gate.required) {
+        return Ok(Iteration::Fatal(
+            RunStatus::Failed,
+            ExitReason::PermissionRequired,
+            MANAGED_NEEDS_GATES.into(),
+        ));
+    }
     let ttl = chrono::Duration::minutes(i64::from(run.budget.session_timeout_minutes) + 10);
     if !engine
         .store
@@ -1403,12 +1415,16 @@ fn run_task(
     let workspace = Workspace::for_task(engine.store, project, root, task)?;
     let task = engine.store.task(task.id)?;
     let attempt = task.attempts + 1;
+    let level = match run.mode {
+        ExecutionMode::Native => ContextLevel::Minimal,
+        _ => config.execution.context.unwrap_or(options.context),
+    };
     let packet = context::build_packet(
         engine.store,
         project,
         &task,
         options.context_budget_tokens,
-        config.execution.context.unwrap_or(options.context),
+        level,
         Some(ProviderInstructions {
             provider: executor.id(),
             settings: &options.instruction_settings,
@@ -1416,6 +1432,7 @@ fn run_task(
     )?;
     let continuation = continuation_brief(engine.store, project, &task)?;
     let prompt = build_task_prompt(&PromptInputs {
+        mode: run.mode,
         continuation: continuation.as_deref(),
         project,
         task: &task,
@@ -1784,6 +1801,36 @@ fn run_task(
         ReportedStatus::Completed | ReportedStatus::Unknown => {}
     }
 
+    if run.mode == ExecutionMode::Managed && report.status == ReportedStatus::Unknown {
+        if can_continue {
+            return continue_task(
+                engine,
+                project,
+                run_id,
+                &task,
+                &session.id,
+                &workspace,
+                continuation_limit,
+                &Continuation {
+                    reason: "the session ended without reporting completion",
+                    summary: report.summary.as_deref(),
+                    details: "",
+                    changed: &changed,
+                },
+            );
+        }
+        return record_failed_attempt(
+            engine,
+            project,
+            run_id,
+            &task,
+            &session.id,
+            "the agent did not report completion, which managed runs require",
+            "",
+            &workspace,
+            options.retry_base,
+        );
+    }
     if report.status == ReportedStatus::Unknown && gates.is_empty() && can_continue {
         return continue_task(
             engine,
@@ -1924,7 +1971,13 @@ fn run_task(
         );
     }
 
-    if let Some(review) = &config.review
+    // Managed runs review every change, with the run's own provider when no reviewer is set.
+    let reviewer = config
+        .review
+        .as_ref()
+        .map(|r| r.provider.as_str())
+        .or((run.mode == ExecutionMode::Managed).then_some(run.provider.as_str()));
+    if let Some(reviewer) = reviewer
         && !untouched
     {
         match request_review(
@@ -1932,7 +1985,7 @@ fn run_task(
             project,
             run_id,
             &task,
-            &review.provider,
+            reviewer,
             &workspace,
             &verification.summary(),
             cancel,
@@ -1944,7 +1997,7 @@ fn run_task(
                 Some(&task),
                 Some(&session.id),
                 "review.approved",
-                format!("{} approved by {}: {summary}", task.key, review.provider),
+                format!("{} approved by {reviewer}: {summary}", task.key),
                 serde_json::Value::Null,
             ),
             ReviewOutcome::ChangesRequested(findings) => {
@@ -1959,10 +2012,7 @@ fn run_task(
                         &workspace,
                         continuation_limit,
                         &Continuation {
-                            reason: &format!(
-                                "the reviewer ({}) requested changes",
-                                review.provider
-                            ),
+                            reason: &format!("the reviewer ({reviewer}) requested changes"),
                             summary: report.summary.as_deref(),
                             details: &details,
                             changed: &changed,
@@ -1975,8 +2025,21 @@ fn run_task(
                     run_id,
                     &task,
                     &session.id,
-                    &format!("the reviewer ({}) requested changes", review.provider),
+                    &format!("the reviewer ({reviewer}) requested changes"),
                     &details,
+                    &workspace,
+                    options.retry_base,
+                );
+            }
+            ReviewOutcome::Unavailable(reason) if run.mode == ExecutionMode::Managed => {
+                return record_failed_attempt(
+                    engine,
+                    project,
+                    run_id,
+                    &task,
+                    &session.id,
+                    &format!("the review could not run, which managed runs require: {reason}"),
+                    "",
                     &workspace,
                     options.retry_base,
                 );

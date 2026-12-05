@@ -84,6 +84,7 @@ fn start_runs_tasks_through_a_command_provider_and_verifies_them() {
     assert_eq!(finished["run"]["status"], "completed", "{finished}");
     assert_eq!(finished["run"]["exit_reason"], "scope_complete");
     assert_eq!(finished["run"]["tasks_completed"], 2);
+    assert_eq!(finished["run"]["mode"], "task");
     assert!(root.join("output.txt").exists());
     let tasks = json_in(&sandbox, &root, &["task", "list", "--all"]);
     for entry in tasks.as_array().expect("tasks") {
@@ -116,6 +117,7 @@ fn scenario_i_fix_command_handles_a_small_request_without_planning_overhead() {
     );
     assert_eq!(finished["run"]["status"], "completed");
     assert_eq!(finished["run"]["workflow"], "fix");
+    assert_eq!(finished["run"]["mode"], "native", "single requests default to native");
     let tasks = json_in(&sandbox, &root, &["task", "list", "--all"]);
     let tasks = tasks.as_array().expect("tasks");
     assert_eq!(tasks.len(), 1);

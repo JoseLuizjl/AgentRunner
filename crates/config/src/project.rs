@@ -51,6 +51,8 @@ pub struct ProjectSection {
 pub struct ExecutionConfig {
     pub provider: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<agent_runner_core::ExecutionMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<crate::ContextLevel>,
     pub max_attempts: u32,
     pub max_continuations: u32,
@@ -63,6 +65,7 @@ impl Default for ExecutionConfig {
     fn default() -> Self {
         ExecutionConfig {
             provider: None,
+            mode: None,
             context: None,
             max_attempts: 3,
             max_continuations: 8,

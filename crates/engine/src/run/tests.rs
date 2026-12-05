@@ -3,7 +3,9 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use agent_runner_config::{AppPaths, ProjectConfig, VerificationCommand};
-use agent_runner_core::{Priority, Project, RunBudget, RunScope, RunStatus, TaskStatus};
+use agent_runner_core::{
+    ExecutionMode, Priority, Project, RunBudget, RunScope, RunStatus, TaskStatus,
+};
 use agent_runner_process::CancelFlag;
 use agent_runner_providers::{
     AgentExecutor, Capabilities, ExecutionOutcome, ExecutionRequest, Failure, FailureKind,
@@ -343,11 +345,23 @@ fn run_scoped(
     budget: RunBudget,
     scope: RunScope,
 ) -> (Run, Vec<Notice>, Vec<String>) {
+    run_mode(h, agent, options, budget, scope, ExecutionMode::Task)
+}
+
+fn run_mode(
+    h: &mut Harness,
+    agent: FakeAgent,
+    options: DriveOptions,
+    budget: RunBudget,
+    scope: RunScope,
+    mode: ExecutionMode,
+) -> (Run, Vec<Notice>, Vec<String>) {
     let request = RunRequest {
         provider: "fake".into(),
         scope,
         budget,
         workflow: "default".into(),
+        mode,
         allow_provider_fallback: false,
     };
     let run = create_run(&mut h.store, &h.project, &request).expect("run");
@@ -651,6 +665,7 @@ fn a_running_run_cannot_be_driven_twice() {
         scope: RunScope::default(),
         budget: RunBudget::default(),
         workflow: "default".into(),
+        mode: agent_runner_core::ExecutionMode::Task,
         allow_provider_fallback: false,
     };
     let run = create_run(&mut h.store, &h.project, &request).expect("run");
@@ -967,6 +982,7 @@ fn interrupted_runs_are_resumed_a_bounded_number_of_times() {
         scope: RunScope::default(),
         budget: RunBudget::default(),
         workflow: "default".into(),
+        mode: agent_runner_core::ExecutionMode::Task,
         allow_provider_fallback: false,
     };
     let run = create_run(&mut h.store, &h.project, &request).expect("run");
@@ -1210,6 +1226,7 @@ fn parallel_isolated_runs_split_independent_tasks() {
                     },
                     budget: RunBudget::default(),
                     workflow: "default".into(),
+                    mode: agent_runner_core::ExecutionMode::Task,
                     allow_provider_fallback: false,
                 };
                 let run = create_run(&mut store, &project, &request).expect("run");
@@ -1279,6 +1296,7 @@ fn sessions_of_a_crashed_run_are_marked_interrupted() {
         scope: RunScope::default(),
         budget: RunBudget::default(),
         workflow: "default".into(),
+        mode: agent_runner_core::ExecutionMode::Task,
         allow_provider_fallback: false,
     };
     let run = create_run(&mut h.store, &h.project, &request).expect("run");
@@ -1389,6 +1407,7 @@ fn unfinished_tasks_can_move_to_another_worktree() {
             scope: RunScope::default(),
             budget: RunBudget::default(),
             workflow: "default".into(),
+            mode: agent_runner_core::ExecutionMode::Task,
             allow_provider_fallback: false,
         },
     )
@@ -1485,6 +1504,7 @@ fn a_reviewer_can_send_verified_work_back_before_completion() {
         scope: RunScope::default(),
         budget: RunBudget::default(),
         workflow: "default".into(),
+        mode: agent_runner_core::ExecutionMode::Task,
         allow_provider_fallback: false,
     };
     let run = create_run(&mut h.store, &h.project, &request).expect("run");
@@ -1525,6 +1545,91 @@ fn a_reviewer_can_send_verified_work_back_before_completion() {
 }
 
 #[test]
+fn native_runs_send_only_the_objective_and_still_verify() {
+    let mut h = harness(vec![absent_gate("broken.flag")]);
+    let mut task = NewTask::titled("Parse dates");
+    task.acceptance_criteria = vec!["Invalid dates are rejected".into()];
+    let id = h.store.create_task(h.project.id, &task).expect("task").id;
+    let agent = FakeAgent::new(vec![Step::Complete {
+        file: "dates.rs",
+        remove: None,
+    }]);
+    let (run, notices, prompts) = run_mode(
+        &mut h,
+        agent,
+        DriveOptions::default(),
+        RunBudget::default(),
+        RunScope::default(),
+        ExecutionMode::Native,
+    );
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    assert_eq!(run.mode, ExecutionMode::Native);
+    let task = h.store.task(id).expect("task");
+    assert_eq!(task.completion_source, Some(CompletionSource::Verified));
+    assert!(prompts[0].starts_with("Parse dates\n"), "{}", prompts[0]);
+    assert!(prompts[0].contains("Invalid dates are rejected"));
+    assert!(!prompts[0].contains("## Rules") && !prompts[0].contains("broken.flag"));
+}
+
+#[test]
+fn managed_runs_refuse_to_start_without_verification() {
+    let mut h = harness(vec![]);
+    add_task(&mut h, "Parse dates", Priority::High, None, 3);
+    let (run, _, prompts) = run_mode(
+        &mut h,
+        FakeAgent::new(vec![]),
+        DriveOptions::default(),
+        RunBudget::default(),
+        RunScope::default(),
+        ExecutionMode::Managed,
+    );
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.exit_reason, Some(ExitReason::PermissionRequired));
+    assert!(prompts.is_empty());
+}
+
+#[test]
+fn managed_runs_need_a_report_and_review_every_change() {
+    let mut h = harness(vec![absent_gate("never.flag")]);
+    init_repository(&h.root);
+    let id = add_task(&mut h, "Parse dates", Priority::High, None, 3);
+    // No [review] is configured, so the run's own provider reviews; the third step is its verdict.
+    let agent = FakeAgent::new(vec![
+        Step::SilentWith { file: "dates.rs" },
+        Step::Complete {
+            file: "dates_test.rs",
+            remove: None,
+        },
+        Step::Say(
+            "```agent-runner-review\n{\"verdict\":\"approve\",\"summary\":\"Looks right\"}\n```",
+        ),
+    ]);
+    let (run, notices, prompts) = run_mode(
+        &mut h,
+        agent,
+        DriveOptions::default(),
+        RunBudget::default(),
+        RunScope::default(),
+        ExecutionMode::Managed,
+    );
+    assert_eq!(run.status, RunStatus::Completed, "{notices:?}");
+    let task = h.store.task(id).expect("task");
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(
+        task.continuations, 1,
+        "an unreported session isn't accepted"
+    );
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[1].contains("without reporting completion"));
+    assert!(prompts[2].contains("agent-runner-review"));
+    let events = h
+        .store
+        .recent_events(Some(h.project.id), None, 50)
+        .expect("events");
+    assert!(events.iter().any(|e| e.kind == "review.approved"));
+}
+
+#[test]
 fn running_sessions_of_finished_runs_are_closed_by_recovery() {
     let mut h = harness(vec![]);
     let request = RunRequest {
@@ -1532,6 +1637,7 @@ fn running_sessions_of_finished_runs_are_closed_by_recovery() {
         scope: RunScope::default(),
         budget: RunBudget::default(),
         workflow: "default".into(),
+        mode: agent_runner_core::ExecutionMode::Task,
         allow_provider_fallback: false,
     };
     let run = create_run(&mut h.store, &h.project, &request).expect("run");
