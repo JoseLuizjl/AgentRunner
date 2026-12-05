@@ -300,7 +300,11 @@ fn execution_mode(
     fallback: ExecutionMode,
 ) -> CliResult<ExecutionMode> {
     let mode = match chosen {
-        Some(value) => value.parse::<ExecutionMode>()?,
+        Some(value) => value.parse::<ExecutionMode>().map_err(|_| {
+            CliError::invalid(format!(
+                "unknown run mode '{value}' (native, task or managed)"
+            ))
+        })?,
         None => app
             .project_config(project)?
             .config
