@@ -1,12 +1,13 @@
 use std::fmt::Write as _;
 
 use agent_runner_config::VerificationCommand;
-use agent_runner_core::{Project, Task};
+use agent_runner_core::{ExecutionMode, Project, Task};
 
 use crate::context::ContextPacket;
 use crate::report::RESULT_FENCE;
 
 pub struct PromptInputs<'a> {
+    pub mode: ExecutionMode,
     pub continuation: Option<&'a str>,
     pub project: &'a Project,
     pub task: &'a Task,
@@ -18,6 +19,9 @@ pub struct PromptInputs<'a> {
 }
 
 pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
+    if inputs.mode == ExecutionMode::Native {
+        return build_native_prompt(inputs);
+    }
     let task = inputs.task;
     let mut out = String::new();
     let _ = writeln!(
@@ -127,6 +131,53 @@ pub fn build_task_prompt(inputs: &PromptInputs<'_>) -> String {
     out
 }
 
+/// The objective and what the agent needs to pick up earlier work, nothing about how to work.
+/// The version-control line and the result block stay because Agent Runner depends on them.
+fn build_native_prompt(inputs: &PromptInputs<'_>) -> String {
+    let task = inputs.task;
+    let mut out = format!("{}\n\n", task.title.trim());
+    if let Some(description) = &task.description {
+        let _ = writeln!(out, "{}\n", description.trim());
+    }
+    if !task.acceptance_criteria.is_empty() {
+        let _ = writeln!(out, "Done when:\n");
+        for criterion in &task.acceptance_criteria {
+            let _ = writeln!(out, "- {criterion}");
+        }
+        out.push('\n');
+    }
+    if let Some(instructions) = inputs.workflow_instructions {
+        let _ = writeln!(out, "{}\n", instructions.trim());
+    }
+    if let Some(continuation) = inputs.continuation {
+        let _ = writeln!(
+            out,
+            "An earlier session already worked on this.\n\n{}\n",
+            continuation.trim()
+        );
+    }
+    if !inputs.packet.sections.is_empty() {
+        let _ = writeln!(out, "{}", inputs.packet.render());
+    }
+    if !inputs.allow_commits {
+        let _ = writeln!(
+            out,
+            "Don't commit or push; Agent Runner records the changes.\n"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "End your final message with this block, so Agent Runner knows how it went (\"partial\" continues in a new session):\n"
+    );
+    let _ = writeln!(out, "```{RESULT_FENCE}");
+    let _ = writeln!(
+        out,
+        "{{\"status\": \"completed\" | \"partial\" | \"blocked\" | \"failed\", \"summary\": \"...\", \"blocker\": \"required when blocked\"}}"
+    );
+    let _ = writeln!(out, "```");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,6 +245,7 @@ mod tests {
             required: true,
         }];
         let prompt = build_task_prompt(&PromptInputs {
+            mode: ExecutionMode::Task,
             continuation: Some("Earlier session stopped after adding the form."),
             project: &project,
             task: &task,
@@ -210,5 +262,30 @@ mod tests {
         assert!(prompt.contains("Do not commit"));
         assert!(prompt.contains("Continuing earlier work"));
         assert!(prompt.contains("\"partial\""));
+
+        let native = build_task_prompt(&PromptInputs {
+            mode: ExecutionMode::Native,
+            continuation: Some("Earlier session stopped after adding the form."),
+            project: &project,
+            task: &task,
+            packet: &packet,
+            gates: &gates,
+            workflow_instructions: None,
+            allow_commits: false,
+            attempt: 2,
+        });
+        assert!(native.starts_with("Add login\n"));
+        assert!(native.contains("Login form validates email"));
+        assert!(native.contains("Earlier session stopped"));
+        assert!(native.contains("```agent-runner-result"));
+        assert!(native.contains("Don't commit"));
+        for added in [
+            "## Rules",
+            "cargo test",
+            "Agent Runner started",
+            "attempt 2",
+        ] {
+            assert!(!native.contains(added), "native prompt contains {added}");
+        }
     }
 }

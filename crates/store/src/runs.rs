@@ -1,6 +1,6 @@
 use agent_runner_core::{
-    Checkpoint, Event, ExitReason, Run, RunBudget, RunScope, RunStatus, Session, SessionOrigin,
-    SessionStatus, Usage, UsageSource, Verification,
+    Checkpoint, Event, ExecutionMode, ExitReason, Run, RunBudget, RunScope, RunStatus, Session,
+    SessionOrigin, SessionStatus, Usage, UsageSource, Verification,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{OptionalExtension, Row, params};
@@ -17,6 +17,7 @@ pub struct NewRun {
     pub project_id: i64,
     pub provider: String,
     pub workflow: String,
+    pub mode: ExecutionMode,
     pub scope: RunScope,
     pub budget: RunBudget,
     pub allow_provider_fallback: bool,
@@ -94,6 +95,7 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<Run> {
         provider: row.get("provider")?,
         status: enumeration(row, "status")?,
         workflow: row.get("workflow")?,
+        mode: enumeration(row, "mode")?,
         scope: json::<RunScope>(row, "scope")?,
         budget: json::<RunBudget>(row, "budget")?,
         allow_provider_fallback: row.get("allow_provider_fallback")?,
@@ -203,8 +205,8 @@ impl Store {
     pub fn create_run(&mut self, run: &NewRun) -> StoreResult<Run> {
         let id = uuid::Uuid::new_v4().to_string();
         self.conn().execute(
-            "INSERT INTO runs (id, project_id, provider, status, workflow, scope, budget, allow_provider_fallback, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, run.project_id, run.provider, run.status.as_str(), run.workflow, to_json(&run.scope), to_json(&run.budget), run.allow_provider_fallback, now_text()],
+            "INSERT INTO runs (id, project_id, provider, status, workflow, mode, scope, budget, allow_provider_fallback, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, run.project_id, run.provider, run.status.as_str(), run.workflow, run.mode.as_str(), to_json(&run.scope), to_json(&run.budget), run.allow_provider_fallback, now_text()],
         )?;
         self.run(&id)
     }
@@ -818,6 +820,7 @@ mod tests {
             project_id,
             provider: "fake".into(),
             workflow: "default".into(),
+            mode: ExecutionMode::Task,
             scope: RunScope::default(),
             budget: RunBudget::default(),
             allow_provider_fallback: false,

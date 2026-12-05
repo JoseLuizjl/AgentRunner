@@ -215,6 +215,8 @@ pub struct StartRunBody {
     #[serde(default)]
     max_tasks: Option<u32>,
     #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
     isolate: bool,
 }
 
@@ -291,6 +293,12 @@ pub async fn start_run(
                 )));
             }
             args.extend(["--max-tasks".into(), count.to_string()]);
+        }
+        if let Some(mode) = body.mode.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()) {
+            let mode = mode
+                .parse::<agent_runner_core::ExecutionMode>()
+                .map_err(|error| ApiError::bad_request(error.to_string()))?;
+            args.extend(["--run-mode".into(), mode.as_str().into()]);
         }
         if body.isolate {
             args.push("--isolate".into());

@@ -1,5 +1,7 @@
 use agent_runner_config::AppConfig;
-use agent_runner_core::{Priority, Project, Run, RunBudget, RunScope, RunStatus, TaskStatus};
+use agent_runner_core::{
+    ExecutionMode, Priority, Project, Run, RunBudget, RunScope, RunStatus, TaskStatus,
+};
 use agent_runner_engine::organizer::{self, TaskInput};
 use agent_runner_engine::run::{self, DriveOptions, Engine, Notice, RunRequest};
 use agent_runner_engine::workflows::{DesignMode, Mode};
@@ -289,8 +291,47 @@ fn launch(
     finish_report(app, &finished)
 }
 
+/// `--run-mode`, then the project's `execution.mode`, then `runs.mode`, then `fallback`. Managed runs
+/// are refused here when they couldn't pass verification, instead of failing in the background.
+fn execution_mode(
+    app: &mut App,
+    project: &Project,
+    chosen: Option<&str>,
+    fallback: ExecutionMode,
+) -> CliResult<ExecutionMode> {
+    let mode = match chosen {
+        Some(value) => value.parse::<ExecutionMode>().map_err(|_| {
+            CliError::invalid(format!(
+                "unknown run mode '{value}' (native, task or managed)"
+            ))
+        })?,
+        None => app
+            .project_config(project)?
+            .config
+            .execution
+            .mode
+            .or(app.config.runs.mode)
+            .unwrap_or(fallback),
+    };
+    if mode == ExecutionMode::Managed {
+        let paths = app.paths.clone();
+        let gates =
+            agent_runner_engine::verification::trusted_commands(app.store()?, &paths, project)?;
+        if !gates.iter().any(|gate| gate.required) {
+            return Err(CliError::invalid(run::MANAGED_NEEDS_GATES));
+        }
+    }
+    Ok(mode)
+}
+
 pub fn start(app: &mut App, args: StartArgs) -> CliResult {
     let project = app.project()?;
+    let mode = execution_mode(
+        app,
+        &project,
+        args.execution.run_mode.as_deref(),
+        ExecutionMode::Task,
+    )?;
     let provider = resolve_provider(app, &project, args.execution.provider.as_deref())?;
     agent_runner_providers::resolve(&provider, &app.config)
         .map_err(|error| CliError::unavailable(error.to_string()))?;
@@ -321,6 +362,7 @@ pub fn start(app: &mut App, args: StartArgs) -> CliResult {
         scope,
         budget,
         workflow: "default".into(),
+        mode,
         allow_provider_fallback: args.fallback || app.config.runs.allow_provider_fallback,
     };
     let mut request = request;
@@ -409,6 +451,16 @@ pub fn mode(app: &mut App, mode: Mode, args: ModeArgs, design: Option<String>) -
 
 pub fn single_request(app: &mut App, request_kind: RequestKind, args: ModeArgs) -> CliResult {
     let project = app.project()?;
+    let mode = if args.no_run {
+        ExecutionMode::Native
+    } else {
+        execution_mode(
+            app,
+            &project,
+            args.execution.run_mode.as_deref(),
+            ExecutionMode::Native,
+        )?
+    };
     let mut task = NewTask::titled(args.request.trim());
     task.kind = request_kind.kind;
     task.priority = args.priority.parse::<Priority>()?;
@@ -451,6 +503,7 @@ pub fn single_request(app: &mut App, request_kind: RequestKind, args: ModeArgs) 
         },
         budget,
         workflow: request_kind.name.clone(),
+        mode,
         allow_provider_fallback: app.config.runs.allow_provider_fallback,
     };
     app.out
@@ -766,12 +819,13 @@ pub fn run_command(app: &mut App, command: RunCommand) -> CliResult {
             app.out
                 .emit(&json!({ "run": run, "events": events }), |style| {
                     let mut lines = vec![format!(
-                        "{} {} {} via {} · workflow {}",
+                        "{} {} {} via {} · workflow {} · {} mode",
                         style.bold("run"),
                         run.id,
                         style.status(run.status.as_str()),
                         run.provider,
-                        run.workflow
+                        run.workflow,
+                        run.mode
                     )];
                     lines.push(format!(
                         "{} sessions · {} tasks completed · created {}",

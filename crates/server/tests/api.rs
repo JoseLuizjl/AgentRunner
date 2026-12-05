@@ -408,7 +408,7 @@ async fn runs_are_started_and_resumed_through_the_cli_with_checked_arguments() {
 
     let started = post(
         "/api/v1/projects/demo/runs",
-        serde_json::json!({ "provider": "codex", "tasks": ["dem-2", " "], "max_tasks": 1, "isolate": true }),
+        serde_json::json!({ "provider": "codex", "tasks": ["dem-2", " "], "max_tasks": 1, "mode": "Managed", "isolate": true }),
     )
     .await
     .expect("call");
@@ -427,6 +427,8 @@ async fn runs_are_started_and_resumed_through_the_cli_with_checked_arguments() {
             "DEM-2",
             "--max-tasks",
             "1",
+            "--run-mode",
+            "managed",
             "--isolate"
         ]
     );
@@ -442,6 +444,10 @@ async fn runs_are_started_and_resumed_through_the_cli_with_checked_arguments() {
         ),
         (
             serde_json::json!({ "max_tasks": 0 }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            serde_json::json!({ "mode": "--detach" }),
             StatusCode::BAD_REQUEST,
         ),
         (
@@ -496,6 +502,7 @@ async fn runs_are_started_and_resumed_through_the_cli_with_checked_arguments() {
                 project_id: project.id,
                 provider: "codex".into(),
                 workflow: "default".into(),
+                mode: Default::default(),
                 scope: Default::default(),
                 budget: Default::default(),
                 allow_provider_fallback: false,
@@ -634,6 +641,7 @@ async fn dashboard_changes_follow_the_same_rules_as_the_cli() {
             project_id: project.id,
             provider: "codex".into(),
             workflow: "run".into(),
+            mode: Default::default(),
             scope: Default::default(),
             budget: agent_runner_core::RunBudget {
                 max_iterations: None,

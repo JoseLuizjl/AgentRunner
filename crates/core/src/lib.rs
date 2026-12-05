@@ -18,8 +18,8 @@ pub use project::{
     Project, ProjectProfile, ProjectState, Trust, Workspace,
 };
 pub use run::{
-    Checkpoint, Event, ExitReason, Run, RunBudget, RunScope, RunStatus, Session, SessionOrigin,
-    SessionStatus, Usage, UsageSource, UsageTotals, Verification,
+    Checkpoint, Event, ExecutionMode, ExitReason, Run, RunBudget, RunScope, RunStatus, Session,
+    SessionOrigin, SessionStatus, Usage, UsageSource, UsageTotals, Verification,
 };
 pub use scheduler::{Readiness, Scheduler};
 pub use task::{BlockerKind, CompletionSource, Priority, Task, TaskKind, TaskStatus};

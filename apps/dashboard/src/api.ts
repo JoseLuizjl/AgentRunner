@@ -50,6 +50,7 @@ export interface ActiveRun {
   status: string;
   provider: string;
   workflow: string;
+  mode: "native" | "task" | "managed";
   target_branch: string | null;
   tasks_completed: number;
   wait_reason: string | null;

@@ -143,7 +143,7 @@ describe("dashboard actions", () => {
   });
 
   it("describes runs in plain words", () => {
-    const run: ActiveRun = { id: "r", status: "running", provider: "codex", workflow: "run", target_branch: null, tasks_completed: 0, wait_reason: null, resume_at: null, stop_requested: false, pause_requested: false, started_at: new Date().toISOString() };
+    const run: ActiveRun = { id: "r", status: "running", provider: "codex", workflow: "run", mode: "task", target_branch: null, tasks_completed: 0, wait_reason: null, resume_at: null, stop_requested: false, pause_requested: false, started_at: new Date().toISOString() };
     expect(runSentence({ ...run, stop_requested: true })).toBe("Stopping after the current session");
     expect(runSentence({ ...run, status: "waiting", wait_reason: "usage limit" })).toBe("usage limit");
     expect(runSentence({ ...run, status: "paused" })).toBe("Paused");
@@ -167,7 +167,7 @@ describe("agent instructions", () => {
 });
 
 describe("starting runs", () => {
-  const base = { provider: "", scope: "next" as const, tasks: "", milestone: "M1", maxTasks: "", isolate: false };
+  const base = { provider: "", scope: "next" as const, tasks: "", milestone: "M1", maxTasks: "", mode: "" as const, isolate: false };
 
   it("sends only what was chosen", () => {
     expect(startRunBody(base)).toEqual({ isolate: false });
@@ -184,6 +184,8 @@ describe("starting runs", () => {
     expect(startRunCommand("helix", { ...base, provider: "codex", scope: "tasks", tasks: "HEL-1", maxTasks: "1", isolate: true })).toBe(
       "agent-runner -p helix start --provider codex -t HEL-1 --max-tasks 1 --isolate",
     );
+    expect(startRunBody({ ...base, mode: "managed" })).toEqual({ mode: "managed", isolate: false });
+    expect(startRunCommand("helix", { ...base, mode: "native" })).toBe("agent-runner -p helix start --run-mode native");
   });
 });
 

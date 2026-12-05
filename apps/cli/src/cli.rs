@@ -660,6 +660,11 @@ pub struct ExecutionArgs {
         help = "Agent provider (claude, codex or a configured command provider)"
     )]
     pub provider: Option<String>,
+    #[arg(
+        long = "run-mode",
+        help = "native, task or managed: how much the run adds to the prompt and how strictly it checks the result"
+    )]
+    pub run_mode: Option<String>,
     #[arg(long, help = "Run in the background and return immediately")]
     pub detach: bool,
     #[arg(long, help = "Minutes before a single agent session is stopped")]
