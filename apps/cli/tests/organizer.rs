@@ -185,6 +185,42 @@ fn init_writes_trusted_configuration_with_detected_commands() {
     let init = in_project(&sandbox, &in_repo, &["init", "--in-repo"]);
     assert_eq!(init["trusted"], true);
     assert!(in_repo.join(".agent-runner").join("project.toml").is_file());
+
+    let moved = in_project(&sandbox, &in_repo, &["project", "config", "--move-out"]);
+    assert!(
+        moved["path"]
+            .as_str()
+            .is_some_and(|path| path.ends_with("shared.toml")),
+        "{moved}"
+    );
+    assert!(!in_repo.join(".agent-runner").exists());
+    let config = in_project(&sandbox, &in_repo, &["project", "config"]);
+    assert_eq!(config["source"], "external");
+    assert!(
+        config["config"]["verify"]
+            .as_array()
+            .is_some_and(|verify| !verify.is_empty()),
+        "{config}"
+    );
+}
+
+#[test]
+fn an_unapproved_repository_configuration_stays_in_the_repository() {
+    let sandbox = Sandbox::new();
+    let root = project(&sandbox);
+    in_project(&sandbox, &root, &["project", "add", "."]);
+    let file = sandbox.write(
+        "app/.agent-runner/project.toml",
+        "[[verify]]\nname = \"test\"\nrun = \"echo hi\"\n",
+    );
+    sandbox
+        .cmd()
+        .current_dir(&root)
+        .args(["project", "config", "--move-out"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("has not been approved"));
+    assert!(file.is_file());
 }
 
 #[test]

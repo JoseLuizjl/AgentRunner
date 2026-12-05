@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use agent_runner_config::ConfigSource;
+use agent_runner_config::{ConfigSource, ProjectConfig};
 use agent_runner_core::{
     Component, Document, DocumentKind, Feature, OperatingMode, OrganizationLevel, Project,
     ProjectProfile, ProjectState, Task, TaskStatus,
@@ -387,9 +387,44 @@ pub fn run(app: &mut App, command: ProjectCommand) -> CliResult {
             });
             Ok(())
         }
-        ProjectCommand::Config { edit } => {
+        ProjectCommand::Config { edit, move_out } => {
             let project = app.project()?;
             let loaded = app.project_config(&project)?;
+            if move_out {
+                if loaded.source != ConfigSource::Repository {
+                    return Err(CliError::invalid(format!(
+                        "{} is already outside the repository",
+                        loaded.path.display()
+                    )));
+                }
+                // Outside the repository the commands run without approval, so only content
+                // the user already approved may move there.
+                let approved = app.store()?.trusted_config_hash(project.id)?;
+                if !loaded.trusted(approved.as_deref()) {
+                    return Err(CliError::invalid(format!(
+                        "{} has not been approved",
+                        loaded.path.display()
+                    ))
+                    .with_hint(
+                        "review it with `agent-runner project trust`, approve it with `--yes`, then move it",
+                    ));
+                }
+                let moved = ProjectConfig::move_out_of_repository(
+                    &app.paths,
+                    &project.slug,
+                    Path::new(&project.root_path),
+                )?;
+                app.out
+                    .emit(&json!({ "from": loaded.path, "path": moved }), |style| {
+                        format!(
+                            "{} {} to {}",
+                            style.green("Moved"),
+                            loaded.path.display(),
+                            moved.display()
+                        )
+                    });
+                return Ok(());
+            }
             if edit {
                 if loaded.source == ConfigSource::Default {
                     loaded.config.save_to(&loaded.path)?;

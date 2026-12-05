@@ -40,7 +40,7 @@ Exit codes: `0` success, `1` failure, `2` usage error, `3` not found, `4` invali
 | `project list [--all] \| inspect [project] [--markdown] \| refresh` | |
 | `project move <project> <new-path>` | Relocate a project reported as missing. |
 | `project set --mode --level --profile --name --description` | |
-| `project config [--edit]` | Show where the project's configuration is stored and what it contains; `--edit` opens it in `$VISUAL`, `$EDITOR` or Notepad. |
+| `project config [--edit \| --move-out]` | Show where the project's configuration is stored and what it contains; `--edit` opens it in `$VISUAL`, `$EDITOR` or Notepad. `--move-out` moves an approved `.agent-runner/project.toml` into the config directory and removes the folder from the repository. |
 | `project trust [--yes \| --revoke]` | Show the verification commands in a repository's `.agent-runner/project.toml`; `--yes` approves the current content. Configuration outside the repository needs no approval. |
 | `project archive <project>` \| `restore <project>` | Archiving hides the project from lists and the daemon and stops it from starting runs; its tasks and history are kept. |
 | `project remove <project> --yes` | Deletes Agent Runner's data for the project; source files are untouched. Archiving and removal wait until the project's runs have finished. |

@@ -11,7 +11,7 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 - Build and test gates are skipped when a session changed only documentation. Prompts no longer tell the agent to run every gate itself; Agent Runner runs them after the session.
 - Blocked tasks record a blocker kind. Blockers caused by the agent's own environment are checked by running verification outside the agent, blocked sessions that changed files count as progress, and a run stops after two tasks in a row hit the same environment blocker.
 
-- Project configuration is stored in Agent Runner's config directory (`projects/<slug>.toml`) instead of `.agent-runner/project.toml` in the repository. An existing repository file is still used and still needs approval; `init --in-repo` creates one. New `project config [--edit]` command.
+- Project configuration is stored in Agent Runner's config directory (`projects/<slug>.toml`) instead of `.agent-runner/project.toml` in the repository. An existing repository file is still used and still needs approval; `init --in-repo` creates one. New `project config [--edit]` command; `project config --move-out` moves an approved repository file out.
 
 - Usage totals show new input, output and cached input reads separately instead of one combined number. Claude Code transcripts no longer count a response's usage once per content block.
 - Codex sessions can call Agent Runner's MCP tools when an `agent-runner mcp serve` server is configured in Codex (session-only approval override). `doctor` explains Codex sandbox settings that block credentials or network access inside sessions.
