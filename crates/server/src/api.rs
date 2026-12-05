@@ -426,7 +426,7 @@ async fn project(State(state): State<ServerState>, UrlPath(slug): UrlPath<String
         let active_runs: Vec<Value> = store
             .list_runs(Some(project.id), &[RunStatus::Running, RunStatus::Waiting, RunStatus::Queued, RunStatus::Paused, RunStatus::Interrupted], 10)?
             .into_iter()
-            .map(|run| json!({ "id": run.id, "status": run.status, "provider": run.provider, "workflow": run.workflow, "target_branch": run.scope.target_branch, "tasks_completed": run.tasks_completed, "wait_reason": run.wait_reason, "resume_at": run.resume_at, "stop_requested": run.stop_requested, "pause_requested": run.pause_requested, "started_at": run.started_at.unwrap_or(run.created_at) }))
+            .map(|run| json!({ "id": run.id, "status": run.status, "provider": run.provider, "workflow": run.workflow, "mode": run.mode, "target_branch": run.scope.target_branch, "tasks_completed": run.tasks_completed, "wait_reason": run.wait_reason, "resume_at": run.resume_at, "stop_requested": run.stop_requested, "pause_requested": run.pause_requested, "started_at": run.started_at.unwrap_or(run.created_at) }))
             .collect();
         let sessions_for_usage = store.list_sessions(Some(project.id), 10_000)?;
         let usage = agent_runner_core::UsageTotals::of(sessions_for_usage.iter().map(|s| &s.usage));

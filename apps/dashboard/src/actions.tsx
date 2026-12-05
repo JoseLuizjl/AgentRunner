@@ -294,6 +294,7 @@ export interface StartRunForm {
   tasks: string;
   milestone: string;
   maxTasks: string;
+  mode: "" | "native" | "task" | "managed";
   isolate: boolean;
 }
 
@@ -304,6 +305,7 @@ export function startRunBody(form: StartRunForm): Record<string, unknown> {
     ...(form.scope === "tasks" ? { tasks: parseKeys(form.tasks) } : {}),
     ...(form.scope === "milestone" && form.milestone ? { milestone: form.milestone } : {}),
     ...(Number.isFinite(maxTasks) && maxTasks > 0 ? { max_tasks: maxTasks } : {}),
+    ...(form.mode ? { mode: form.mode } : {}),
     isolate: form.isolate,
   };
 }
@@ -316,13 +318,14 @@ export function startRunCommand(slug: string, form: StartRunForm): string {
   for (const key of (body.tasks as string[] | undefined) ?? []) parts.push("-t", key);
   if (typeof body.milestone === "string") parts.push("--milestone", body.milestone);
   if (typeof body.max_tasks === "number") parts.push("--max-tasks", String(body.max_tasks));
+  if (form.mode) parts.push("--run-mode", form.mode);
   if (form.isolate) parts.push("--isolate");
   return parts.join(" ");
 }
 
 export function StartRunButton({ slug, milestones }: { slug: string; milestones: { key: string; title: string }[] }) {
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState<StartRunForm>({ provider: "", scope: "next", tasks: "", milestone: milestones[0]?.key ?? "", maxTasks: "", isolate: false });
+  const [form, setForm] = useState<StartRunForm>({ provider: "", scope: "next", tasks: "", milestone: milestones[0]?.key ?? "", maxTasks: "", mode: "", isolate: false });
   const settings = useApi<{ run_providers: string[]; default_provider: string | null }>(open ? "/settings" : null);
   const action = useAction();
   const update = (change: Partial<StartRunForm>) => setForm((current) => ({ ...current, ...change }));
@@ -383,6 +386,15 @@ export function StartRunButton({ slug, milestones }: { slug: string; milestones:
               </select>
             </label>
           ) : null}
+          <label className="field">
+            <span>Mode</span>
+            <select value={form.mode} onChange={(event) => update({ mode: event.target.value as StartRunForm["mode"] })}>
+              <option value="">Project default</option>
+              <option value="native">Native: only the task, no added rules</option>
+              <option value="task">Task: the task with checks and rules</option>
+              <option value="managed">Managed: also require checks and review every change</option>
+            </select>
+          </label>
           <label className="field">
             <span>Stop after this many tasks (empty for the configured budget)</span>
             <input type="number" min={1} max={1000} value={form.maxTasks} onChange={(event) => update({ maxTasks: event.target.value })} />
@@ -666,7 +678,7 @@ export function RunControls({ run }: { run: ActiveRun }) {
           {titleCase(run.workflow)} run{run.target_branch ? ` on ${run.target_branch}` : ""}
         </span>
         <span className="sub">
-          {runSentence(run)} · {run.tasks_completed} done
+          {runSentence(run)} · {titleCase(run.mode)} mode · {run.tasks_completed} done
         </span>
         <Problem message={action.error} />
       </span>
