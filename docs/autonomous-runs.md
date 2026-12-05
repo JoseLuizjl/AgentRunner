@@ -8,11 +8,21 @@ Each step picks one task and gives it to a fresh agent session.
 
 The next task is chosen deterministically: among tasks whose dependencies are complete and that aren't cooling down after a failure, the highest priority wins, then the one that unblocks the most other work, then backlog order. The run takes a lease on the task so no other run can work on it, and renews it along with its own heartbeat while the session runs.
 
-The prompt contains the task, its acceptance criteria, the verification commands that will be run, a few rules (stay in scope, don't weaken tests, leave version control to Agent Runner, report blockers) and the result block format. It doesn't describe the project or tell the agent how to work: the agent runs in the repository and uses its own instructions, skills and workflow.
+In the default `task` mode, the prompt contains the task, its acceptance criteria, the verification commands that will be run, a few rules (stay in scope, don't weaken tests, leave version control to Agent Runner, report blockers) and the result block format. It doesn't describe the project or tell the agent how to work: the agent runs in the repository and uses its own instructions, skills and workflow. [Execution modes](#execution-modes) send less, or check more.
 
 Below that comes a short context brief, built within a token budget (6,000 by default), with what the agent can't see in the repository. With `runs.context = "standard"` (the default) it names the project's agent instruction files that the provider doesn't read on its own (see [Instruction files](providers.md#instruction-files)), completed prerequisites, earlier failed attempts at this task, related project memory (decisions and conventions, not run history) and the task's source references. With `"minimal"` it keeps only earlier attempts and source references. Other tasks' blockers and checkpoints are never included, so one task's environment problem isn't repeated into the next. `agent-runner context show <task>` prints the brief a task would get.
 
 When the session ends, Agent Runner looks at what changed in the repository, runs the project's verification commands (see [Project configuration](configuration.md#project-configuration)), and records the outcome: a checkpoint, the task's new status, session usage and events.
+
+## Execution modes
+
+A run's mode decides how much Agent Runner adds to the prompt and how strictly it accepts the result:
+
+- `native` sends the task title, description and acceptance criteria, the chosen workflow's instructions (such as those of `fix` or `review`), the continuation note when earlier work exists, a line asking the agent not to commit, and the result block. There are no rules or check list, and the context brief is always minimal. Verification commands still run after the session.
+- `task` is the prompt described above.
+- `managed` uses the `task` prompt and refuses to run without at least one required, approved verification command. A session that ends without a result block isn't accepted even when verification passes; it continues, or counts as a failed attempt. Every change is reviewed (see [Independent review](#independent-review)), by the `[review]` provider or, without one, by a separate session of the run's own provider, and a review that can't run is a failed attempt instead of being skipped.
+
+Single requests such as `agent-runner fix "..."` run in `native` mode and `agent-runner start` in `task` mode. `--run-mode` chooses the mode for one run, `execution.mode` for a project and `runs.mode` for all projects (see [Configuration](configuration.md)), in that order. The mode is stored with the run, so a resumed run keeps it, and `agent-runner run show` prints it.
 
 ## When a task counts as done
 

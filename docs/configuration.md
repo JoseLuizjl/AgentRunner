@@ -23,6 +23,7 @@ Every key is optional, and unknown keys are rejected so typos don't go unnoticed
 default_provider = "claude"             # no default; used when --provider is omitted
 
 [runs]
+mode = "task"                           # native, task or managed; unset: native for single requests, task for start
 context = "standard"                    # or "minimal": see autonomous-runs.md
 max_iterations = 0                      # sessions per run, 0 for no limit
 max_consecutive_no_progress = 3         # sessions in a row without a completion or any change
@@ -77,6 +78,7 @@ profiles = ["web_app"]
 
 [execution]
 provider = "codex"            # overrides default_provider for this project
+mode = "managed"              # overrides runs.mode for this project
 context = "minimal"           # overrides runs.context for this project
 max_attempts = 3
 max_continuations = 8

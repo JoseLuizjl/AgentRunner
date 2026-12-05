@@ -25,6 +25,7 @@ Notable changes to Agent Runner. The project follows [Semantic Versioning](https
 
 ### Added
 
+- Runs have an execution mode. `native` sends only the task, continuation state and result block; `task` is the previous prompt; `managed` also requires approved verification commands, an explicit completion report and a review of every change. Single requests such as `fix` default to `native` and `start` to `task`; choose with `--run-mode`, `execution.mode`, `runs.mode` or the dashboard's start dialog.
 - The instructions view (`agent-runner context instructions` and Knowledge > Instructions) lists skills with whether the provider finds them, CONTRIBUTING files, and folders where `AGENTS.md` and `CLAUDE.md` differ.
 - Projects can be archived and restored with `agent-runner project archive` and `project restore` or from the dashboard, which can also remove a project after its slug is typed. Archived projects keep their data, can't start runs and are skipped by the daemon; archiving and removal wait for the project's runs to finish.
 - Projects can be added and renamed, and milestones created and edited, from the dashboard; tasks can be moved between milestones from their edit form. `agent-runner milestone edit` changes a milestone's title or description.
