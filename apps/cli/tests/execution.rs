@@ -117,7 +117,10 @@ fn scenario_i_fix_command_handles_a_small_request_without_planning_overhead() {
     );
     assert_eq!(finished["run"]["status"], "completed");
     assert_eq!(finished["run"]["workflow"], "fix");
-    assert_eq!(finished["run"]["mode"], "native", "single requests default to native");
+    assert_eq!(
+        finished["run"]["mode"], "native",
+        "single requests default to native"
+    );
     let tasks = json_in(&sandbox, &root, &["task", "list", "--all"]);
     let tasks = tasks.as_array().expect("tasks");
     assert_eq!(tasks.len(), 1);
