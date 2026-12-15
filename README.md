@@ -1,4 +1,8 @@
-# Agent Runner
+<p align="center">
+  <img src="docs/assets/logo.svg" width="160" height="160" alt="Agent Runner logo">
+</p>
+
+<h1 align="center">Agent Runner</h1>
 
 Agent Runner keeps a project's backlog, progress and memory outside your coding agent, and drives Claude Code, Codex, Antigravity or any other CLI agent through that backlog one task at a time. When a session ends, hits a usage limit or crashes, the next one picks up from what is recorded, so long projects keep moving without you typing "continue".
 

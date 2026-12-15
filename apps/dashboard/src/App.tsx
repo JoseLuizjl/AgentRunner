@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 
 import type { Overview } from "./api";
+import mark from "./assets/mark.svg";
 import { tileColor, titleCase } from "./format";
 import { href, useApi, useRoute, type Route } from "./hooks";
 import { Icons } from "./icons";
@@ -23,16 +24,6 @@ const projectNav: { tab: ProjectTab; label: string; icon: () => ReactElement }[]
   { tab: "knowledge", label: "Knowledge", icon: Icons.library },
   { tab: "sessions", label: "Sessions", icon: Icons.terminal },
 ];
-
-function Logo() {
-  return (
-    <span className="mark" aria-hidden="true">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3 4.5l3.5 3.5L3 11.5M8.5 12h4.5" />
-      </svg>
-    </span>
-  );
-}
 
 interface PaletteItem {
   label: string;
@@ -133,7 +124,7 @@ function Sidebar({ route, overview, onSearch }: { route: Route; overview: Overvi
   return (
     <nav className="sidebar" aria-label="Main">
       <div className="brand">
-        <Logo /> Agent Runner
+        <img src={mark} width="22" height="22" alt="" /> Agent Runner
       </div>
       {search}
       <div className="nav">
