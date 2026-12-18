@@ -65,6 +65,34 @@ fn mcp_server_speaks_json_rpc_and_enforces_verification() {
 
     sandbox.write(
         "app/.agent-runner/project.toml",
+        "[[verify]]\nname = \"lint\"\nrun = \"exit 1\"\nrequired = false\n",
+    );
+    sandbox
+        .cmd()
+        .current_dir(&root)
+        .args(["project", "trust", "--yes"])
+        .assert()
+        .success();
+    sandbox
+        .cmd()
+        .current_dir(&root)
+        .args(["task", "done", "APP-1", "--verify"])
+        .assert()
+        .failure();
+    let request = requests(&[
+        serde_json::json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"task_complete","arguments":{"key":"APP-1"}}}),
+    ]);
+    let output = sandbox
+        .cmd()
+        .current_dir(&root)
+        .args(["mcp", "serve"])
+        .write_stdin(request)
+        .output()
+        .expect("serve");
+    assert!(tool_text(&responses(&output.stdout)[0]).contains("marked as required"));
+
+    sandbox.write(
+        "app/.agent-runner/project.toml",
         "[[verify]]\nname = \"ok\"\nrun = \"echo verified\"\n",
     );
     sandbox

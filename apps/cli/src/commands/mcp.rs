@@ -174,9 +174,9 @@ fn call(app: &mut App, name: &str, args: &Value, cwd: &Path) -> CliResult<Value>
             let task = organizer::resolve_task(store, &project, required(args, "key")?)?;
             ensure_not_run_owned(&task)?;
             let gates = verification::trusted_commands(store, &paths, &project)?;
-            if gates.is_empty() {
+            if !gates.iter().any(|gate| gate.required) {
                 return Err(CliError::invalid(
-                    "this project has no trusted verification commands, so an agent cannot complete tasks on its own; report your result and let a human run `agent-runner task done`",
+                    "this project has no trusted verification commands marked as required, so an agent cannot complete tasks on its own; report your result and let a human run `agent-runner task done`",
                 ));
             }
             let report = verification::run_gates(

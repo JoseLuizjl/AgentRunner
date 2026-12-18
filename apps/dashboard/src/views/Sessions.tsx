@@ -1,3 +1,4 @@
+import { usageByModel } from "../usage";
 import { useState } from "react";
 
 import type { ActivityEvent, Session } from "../api";
@@ -47,6 +48,23 @@ export function SessionsView({ project }: { project?: string }) {
           <p>Sessions appear when Agent Runner starts an agent, or when you use Claude Code with the integration installed.</p>
         </Empty>
       ) : null}
+      {sessions.length > 0 && (
+        <Section title="Usage by model">
+          <p className="sub">Totals cover loaded sessions. Fractions show how many sessions reported tokens or cost. Success rates exclude active sessions.</p>
+          <ul>
+            {usageByModel(sessions).map((row) => (
+              <li className="row tall" key={JSON.stringify([row.provider, row.model])}>
+                <ProviderBadge provider={row.provider} />
+                <span className="main">
+                  <span className="title">{row.model ?? "Unknown model"} · {plural(row.count, "session")}</span>
+                  <span className="sub">{row.finished ? `${row.succeeded}/${row.finished} succeeded` : "In progress"} · {row.measured ? `${compactNumber(row.input)} in · ${compactNumber(row.output)} out (${row.measured}/${row.count})` : "Tokens unavailable"}</span>
+                </span>
+                <span className="meta">{row.priced ? `$${row.cost.toFixed(2)} (${row.priced}/${row.count})` : "Cost unavailable"}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
       {now.length > 0 ? (
         <Section title="Now">
           <ul className="rows">{now.map((s) => <SessionRow key={s.id} session={s} showProject={!project} />)}</ul>

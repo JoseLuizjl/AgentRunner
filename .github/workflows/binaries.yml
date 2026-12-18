@@ -1,0 +1,42 @@
+name: Build binaries
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+      - run: npm ci
+        working-directory: apps/dashboard
+      - run: npm run build
+        working-directory: apps/dashboard
+      - run: cargo build --release --locked --bin agent-runner
+      - name: Package CLI and dashboard
+        shell: bash
+        run: |
+          binary=agent-runner
+          if [[ "$RUNNER_OS" == Windows ]]; then binary=agent-runner.exe; fi
+          "target/release/$binary" --help
+          tar -czf agent-runner-${{ runner.os }}-${{ runner.arch }}.tar.gz LICENSE README.md -C target/release "$binary"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-runner-${{ runner.os }}-${{ runner.arch }}
+          path: agent-runner-*.tar.gz
+          if-no-files-found: error
