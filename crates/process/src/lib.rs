@@ -279,9 +279,22 @@ fn pump(
         let mut raw = Vec::new();
         loop {
             raw.clear();
-            match reader.read_until(b'\n', &mut raw) {
+            let cap = limit.max(1);
+            match reader
+                .by_ref()
+                .take(cap as u64 + 1)
+                .read_until(b'\n', &mut raw)
+            {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
+                    if raw.len() > cap && !raw.ends_with(b"\n") {
+                        // Skip the rest without treating a partial provider event as a complete line.
+                        buffer.dropped = true;
+                        if reader.skip_until(b'\n').is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                     let line = String::from_utf8_lossy(&raw)
                         .trim_end_matches(['\n', '\r'])
                         .to_string();
@@ -575,6 +588,19 @@ mod tests {
         .expect("run");
         assert_eq!(output.termination, Termination::Cancelled);
         assert!(ticks >= 1);
+    }
+
+    #[test]
+    fn skips_oversized_events_and_recovers_at_newline() {
+        let input = std::io::Cursor::new(format!(
+            "{}\nok\n{}",
+            "x".repeat(100000),
+            "y".repeat(100000)
+        ));
+        let output = pump(input, StreamKind::Stdout, 32, None)
+            .join()
+            .expect("test fixture");
+        assert_eq!(output, "[earlier output truncated]\nok");
     }
 
     #[test]
