@@ -4,15 +4,18 @@
 
 <h1 align="center">Agent Runner</h1>
 
-Agent Runner keeps a project's backlog, progress and memory outside your coding agent, and drives Claude Code, Codex, Antigravity or any other CLI agent through that backlog one task at a time. When a session ends, hits a usage limit or crashes, the next one picks up from what is recorded, so long projects keep moving without you typing "continue".
+Agent Runner is a local task runner for coding agents. It stores the backlog, session history and verification results in SQLite. Claude Code, Codex, Antigravity and other command-line agents can work through the same backlog across sessions.
 
-It runs locally. Everything lives in a SQLite database on your machine, agents use their own sign-in, and nothing is sent anywhere by Agent Runner itself.
+In task and managed modes, each task starts in a fresh session with a brief assembled from project notes, dependencies and previous attempts. If a session stops midway, the next attempt picks up from the last checkpoint.
 
-You can use it just to organize work, connect it to the agent you already use through MCP, or let it run the backlog on its own. In that last mode each task gets a fresh session with a compact context brief. When the project has build and test commands configured, Agent Runner runs them itself, and they decide whether a task is done rather than the agent's report. Unfinished work is continued in a new session, failures are retried with their output, and usage limits pause the run until the provider resets. Optionally, a second agent reviews each verified change before it is accepted.
+In managed mode, Agent Runner runs the project's required checks before accepting a task. A separate session reviews each change after the checks pass.
 
-## Install
+## Installation
 
-There are no prebuilt binaries yet. Build from source with Rust 1.88 or newer; Node.js 22+ is only needed for the optional dashboard.
+| Component | Build requirement |
+| --- | --- |
+| CLI | Rust 1.88 or later |
+| Embedded dashboard (optional) | Node.js 22 or later |
 
 ```sh
 git clone https://github.com/JoseLuizjl/AgentRunner.git
@@ -22,18 +25,18 @@ cargo install --path apps/cli --locked
 agent-runner doctor
 ```
 
-`doctor` checks the data directory, git, the GitHub CLI and which agents are installed and signed in. Agent Runner is tested on Windows and Linux; macOS should work but has not been tested.
+`doctor` checks the data directory, Git, the GitHub CLI and the installation and sign-in status of each provider.
 
-To pick a default agent, connect it through MCP and start the daemon at login in one go:
+The first `setup` command previews the configuration. The second selects Claude Code, registers the MCP integration and configures the daemon to start at login.
 
 ```sh
-agent-runner setup --provider claude --integration claude --daemon         # shows what it would do
+agent-runner setup --provider claude --integration claude --daemon         # preview
 agent-runner setup --provider claude --integration claude --daemon --yes
 ```
 
 ## Quick start
 
-Register a project and track work without any agent involved:
+The email templates task depends on the password reset task. The example assumes a project key of `PRJ` and an empty backlog.
 
 ```sh
 cd path/to/project
@@ -44,11 +47,11 @@ agent-runner task next
 agent-runner task done PRJ-1 --verify
 ```
 
-`init` saves the build and test commands it detected in the project's configuration, which lives in Agent Runner's config directory rather than in your repository (`agent-runner project config` shows it). Those commands are what `--verify` and autonomous runs use to decide whether work is done; check them and adjust if needed.
+`init` detects build and test commands and saves them outside the repository. `agent-runner project config` lists the commands used by `--verify` and autonomous runs.
 
-Starting from scratch, `agent-runner new my-app --spec SPEC.md` creates the folder with a git repository, registers it and imports the spec as its backlog. `agent-runner analyze` summarizes an existing project's state and what needs attention.
+For a new project, `agent-runner new my-app --spec SPEC.md` creates a Git repository and imports the specification as a backlog. `agent-runner analyze` summarizes the current project.
 
-Import an existing plan instead of typing tasks. Checklists, task tables and headings become milestones, tasks and dependencies:
+### Plan imports
 
 ```sh
 agent-runner plan --import ROADMAP.md           # preview
@@ -56,9 +59,9 @@ agent-runner plan --import ROADMAP.md --apply
 agent-runner plan --prompt SPEC.md --agent claude --apply
 ```
 
-The last form asks an agent, in a read-only session, to break unstructured text into tasks. Markdown, plain text and PDF files with a text layer are accepted; scanned PDFs need OCR first.
+`--import` reads checklists, tables and headings. `--prompt` starts a read-only agent session to extract tasks from prose. Both accept Markdown, plain text and PDFs with a text layer.
 
-Let an agent work through the backlog:
+### Autonomous runs
 
 ```sh
 agent-runner start --provider claude
@@ -67,9 +70,11 @@ agent-runner status
 agent-runner stop
 ```
 
-A run keeps going until the backlog is done, you stop it, or only blocked and failed tasks are left, which it reports. With `--detach` it runs in the background; install the daemon (`agent-runner daemon install --yes`) so waiting and interrupted runs resume on their own, including after a reboot. Add `--isolate` to keep the agent out of your checkout, with verified work committed to one branch named the way your repository names branches, or `--parallel 3` to work on independent tasks at the same time.
+A run stops when the backlog is complete, no tasks are eligible or the operator stops it. `--detach` runs the agent in the background. The daemon (`agent-runner daemon install --yes`) resumes waiting and interrupted runs after a restart.
 
-For a single request there is no need to plan first:
+`--isolate` keeps changes in a separate Git worktree. `--parallel 3` allows up to three independent tasks to run at once.
+
+### One-off requests
 
 ```sh
 agent-runner fix "Startup crashes when the config file is missing"
@@ -77,7 +82,7 @@ agent-runner review "Error handling in the sync module"
 agent-runner simulate "Sign up and create a first project" --persona "a first-time user on a phone"
 ```
 
-`simulate` has an agent use the product as that person would and report where it went wrong, without changing code.
+`simulate` runs a scenario from the specified persona's perspective and reports problems without editing the code.
 
 ## Dashboard
 
@@ -85,7 +90,7 @@ agent-runner simulate "Sign up and create a first project" --persona "a first-ti
 agent-runner dashboard
 ```
 
-Opens projects, tasks, roadmap, repository state, memory and agent sessions in your browser, where you can also add projects, manage milestones and tasks, and start, pause, resume or stop runs. It listens on 127.0.0.1 only and updates as runs progress.
+The dashboard listens on `127.0.0.1`. The Sessions view groups token counts, reported costs and outcomes by provider and model. It shows project activity, repository changes, memory and agent sessions. It also provides controls for editing tasks and milestones and for starting, pausing, resuming and stopping runs.
 
 ## Documentation
 
@@ -101,7 +106,7 @@ Opens projects, tasks, roadmap, repository state, memory and agent sessions in y
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) covers development and testing. [SECURITY.md](SECURITY.md) describes the private reporting process for security issues.
 
 ## License
 
