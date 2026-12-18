@@ -7,7 +7,7 @@ import { href, parseRoute } from "./hooks";
 import { parseBlocks, safeHref } from "./markdown";
 import { eventState, phaseName, verificationLabel } from "./views/Overview";
 import { differenceText, loadingLabel, pointerSummary } from "./views/Knowledge";
-import { roadmapLede, taskDetail } from "./views/Roadmap";
+import { pendingDependencies, roadmapLede, taskDetail } from "./views/Roadmap";
 import { cardDetail, groupOf, matches, sortTasks } from "./views/Tasks";
 
 const task = (overrides: Partial<TaskRow>): TaskRow => ({
@@ -205,4 +205,14 @@ describe("instruction differences", () => {
     expect(differenceText({ directory: "", files: ["AGENTS.md", "CLAUDE.md"] })).toBe("AGENTS.md and CLAUDE.md differ in the project root, so Codex and Claude Code get different instructions there.");
     expect(differenceText({ directory: "web", files: ["web/AGENTS.md", "web/.claude/CLAUDE.md"] })).toContain("differ in web/,");
   });
+});
+
+it("ranks direct dependencies across phases and ignores closed tasks", () => {
+  const a = task({ key: "A" });
+  const b = task({ key: "B", depends_on: ["A", "A"], milestone_id: 2 });
+  const c = task({ key: "C", depends_on: ["A", "B", "D", "missing"] });
+  const d = task({ key: "D", status: "completed" });
+  const e = task({ key: "E", status: "cancelled", depends_on: ["B"] });
+  expect(pendingDependencies([c, b, a, d, e])).toEqual([[a, [c, b]], [b, [c]]]);
+  expect(pendingDependencies([a, d, e])).toEqual([]);
 });

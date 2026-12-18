@@ -87,9 +87,47 @@ function PhaseTasks({ slug, tasks, critical }: { slug: string; tasks: TaskRow[];
   );
 }
 
+export function pendingDependencies(tasks: TaskRow[]) {
+  const pending = tasks.filter((task) => !["completed", "cancelled"].includes(task.status));
+  const byKey = new Map(pending.map((task) => [task.key, task]));
+  const groups = new Map<TaskRow, TaskRow[]>();
+  for (const task of pending) {
+    for (const key of new Set(task.depends_on)) {
+      const prerequisite = byKey.get(key);
+      if (!prerequisite) continue;
+      const group = groups.get(prerequisite) ?? [];
+      group.push(task);
+      groups.set(prerequisite, group);
+    }
+  }
+  return [...groups].sort(([, a], [, b]) => b.length - a.length);
+}
+
+function Dependencies({ slug, tasks, critical }: { slug: string; tasks: TaskRow[]; critical: Set<string> }) {
+  const groups = pendingDependencies(tasks);
+  if (!groups.length) return <Empty title="No open dependencies"><p>No open task depends on another open task.</p></Empty>;
+  return (
+    <ul className="rows">
+      {groups.map(([parent, children]) => (
+        <li key={parent.key}>
+          <a className="row clickable" href={href({ view: "project", slug, tab: "tasks", item: parent.key })}>
+            <StatusIcon state={taskIcon(parent)} />
+            <span className="key">{parent.key}</span>
+            <span className="main">
+              <span className="wrap strong">{parent.title}</span>
+              <span className="sub">{plural(children.length, "direct dependent")}</span>
+            </span>
+          </a>
+          <PhaseTasks slug={slug} tasks={children} critical={critical} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function RoadmapView({ slug }: { slug: string }) {
   const { data, error, loading } = useApi<Roadmap>(`/projects/${encodeURIComponent(slug)}/roadmap`);
-  const [tab, setTab] = useState<"phases" | "features">("phases");
+  const [tab, setTab] = useState<"phases" | "features" | "dependencies">("phases");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState("");
   const [hideDone, setHideDone] = useState(false);
@@ -113,8 +151,10 @@ export function RoadmapView({ slug }: { slug: string }) {
         lede={roadmapLede(milestones)}
         action={<MilestoneButton slug={slug} />}
       />
-      <Tabs value={tab} onChange={setTab} options={[{ value: "phases", label: "Phases" }, { value: "features", label: "Features" }]} />
-      {tab === "phases" ? (
+      <Tabs value={tab} onChange={setTab} options={[{ value: "phases", label: "Phases" }, { value: "features", label: "Features" }, { value: "dependencies", label: "Dependencies" }]} />
+      {tab === "dependencies" ? (
+        <Dependencies slug={slug} tasks={data.phases.flatMap((phase) => phase.tasks)} critical={critical} />
+      ) : tab === "phases" ? (
         milestones.length === 0 ? (
           <Empty title="No roadmap yet">
             <p>Small projects do not need one. If this project has phases, add milestones above or import them from a roadmap or guide.</p>
