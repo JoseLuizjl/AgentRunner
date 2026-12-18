@@ -2056,7 +2056,7 @@ fn run_task(
             ),
         }
     }
-    let source = if gates.is_empty() || untouched {
+    let source = if !gates.iter().any(|gate| gate.required) || untouched {
         CompletionSource::AgentReported
     } else {
         CompletionSource::Verified

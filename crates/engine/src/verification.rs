@@ -97,6 +97,15 @@ fn environment_label() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
+fn evidence_revision(root: &Path) -> Option<String> {
+    let git = Git::try_open(root)?;
+    let head = git.head().unwrap_or_else(|| "unborn".into());
+    let tree = git
+        .working_tree_id()
+        .unwrap_or_else(|_| "unavailable".into());
+    Some(format!("{head} tree={tree}"))
+}
+
 pub fn run_gates(
     store: &mut Store,
     project: &Project,
@@ -122,6 +131,7 @@ pub fn run_gates(
         if cancel.is_cancelled() {
             break;
         }
+        let checked_revision = evidence_revision(root);
         let spec = ProcessSpec::shell(&command.run)
             .cwd(root)
             .env("AGENT_RUNNER_VERIFY", "1")
@@ -144,7 +154,7 @@ pub fn run_gates(
             passed,
             output_excerpt: text.clone(),
             duration_ms: output.duration.as_millis() as u64,
-            revision: revision.clone(),
+            revision: checked_revision,
             environment: environment_label(),
         })?;
         let gate = GateResult {
@@ -195,6 +205,24 @@ mod tests {
             timeout_minutes: 1,
             required,
         }
+    }
+
+    #[test]
+    fn evidence_tracks_uncommitted_edits() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(dir.path())
+                .status()
+                .expect("test fixture")
+                .success()
+        );
+        let file = dir.path().join("code");
+        std::fs::write(&file, "one").expect("test fixture");
+        let before = evidence_revision(dir.path()).expect("test fixture");
+        std::fs::write(file, "two").expect("test fixture");
+        assert_ne!(before, evidence_revision(dir.path()).expect("test fixture"));
     }
 
     #[test]

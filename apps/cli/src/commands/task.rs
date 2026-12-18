@@ -420,8 +420,8 @@ pub fn run(app: &mut App, command: TaskCommand) -> CliResult {
                 let paths = app.paths.clone();
                 verification::trusted_commands(app.store()?, &paths, &project)?
             };
-            if commands.is_empty() {
-                return Err(CliError::invalid("this project has no verification gates")
+            if !commands.iter().any(|gate| gate.required) {
+                return Err(CliError::invalid("this project has no required verification gates")
                     .with_hint("add [[verify]] entries with `agent-runner project config --edit`, or complete without --verify"));
             }
             let out = app.out;
